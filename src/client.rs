@@ -188,8 +188,8 @@ impl Client {
     Ok(self.backend.resume(queue).await?)
   }
 
-  /// Returns the job `id` in any state, or `None` when no such job exists. Errors on a backend that does not support
-  /// it.
+  /// Returns the job `id` in any state, which [`Job::state`] gives, or `None` when no such job exists. Redis drops a job
+  /// when it finishes, so it returns `None` for a finished one.
   pub async fn find(&self, id: i64) -> Result<Option<Job>, Box<dyn Error + Send + Sync>> {
     Ok(self.backend.find(id).await?)
   }

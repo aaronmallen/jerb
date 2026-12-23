@@ -233,7 +233,7 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::*;
-  use crate::{Attempt, Json};
+  use crate::{Attempt, Json, backend::JobState};
 
   struct Note(Arc<Mutex<Vec<String>>>);
 
@@ -439,7 +439,11 @@ mod tests {
     use super::*;
 
     async fn ran(name: &str, args: Value) -> Vec<String> {
-      ran_with(Job::new(7, "default".into(), name.into(), args), JobSettings::default()).await
+      ran_with(
+        Job::new(7, "default".into(), name.into(), args, JobState::Running),
+        JobSettings::default(),
+      )
+      .await
     }
 
     async fn ran_with(job: Job, options: JobSettings) -> Vec<String> {
@@ -458,7 +462,13 @@ mod tests {
         .with_writer(Mutex::new(writer))
         .finish();
       let guard = tracing::subscriber::set_default(subscriber);
-      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+      let job = Job::new(
+        7,
+        "default".into(),
+        "check_name".into(),
+        json!("ada"),
+        JobState::Running,
+      );
 
       run(&Spy::failing(u32::MAX), &Router::new(), &JobSettings::default(), job).await;
       drop(guard);
@@ -476,7 +486,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn it_saves_a_result_again_when_the_store_fails_once() {
       let backend = Spy::failing(1);
-      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+      let job = Job::new(
+        7,
+        "default".into(),
+        "check_name".into(),
+        json!("ada"),
+        JobState::Running,
+      );
 
       run(&backend, &Router::new(), &JobSettings::default(), job).await;
 
@@ -485,7 +501,14 @@ mod tests {
 
     #[tokio::test]
     async fn it_finishes_a_job_that_passes_on_a_retry() {
-      let job = Job::new(7, "default".into(), "pass_on_retry".into(), json!(null)).with_attempt(1);
+      let job = Job::new(
+        7,
+        "default".into(),
+        "pass_on_retry".into(),
+        json!(null),
+        JobState::Running,
+      )
+      .with_attempt(1);
 
       assert_eq!(ran_with(job, JobSettings::default()).await, vec!["finish 7"]);
     }
@@ -524,7 +547,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_moves_a_job_out_of_retries_to_the_dead_set() {
-      let job = Job::new(7, "default".into(), "check_name".into(), json!("")).with_attempt(2);
+      let job = Job::new(7, "default".into(), "check_name".into(), json!(""), JobState::Running).with_attempt(2);
       let options = toml::from_str("retries = 2").unwrap();
 
       assert_eq!(ran_with(job, options).await, vec!["fail 7: no name"]);
@@ -532,7 +555,14 @@ mod tests {
 
     #[tokio::test]
     async fn it_moves_a_job_that_panics_out_of_retries_to_the_dead_set() {
-      let job = Job::new(7, "default".into(), "panic_with".into(), json!("boom")).with_attempt(2);
+      let job = Job::new(
+        7,
+        "default".into(),
+        "panic_with".into(),
+        json!("boom"),
+        JobState::Running,
+      )
+      .with_attempt(2);
       let options = toml::from_str("retries = 2").unwrap();
 
       assert_eq!(ran_with(job, options).await, vec!["fail 7: boom"]);
@@ -558,7 +588,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_retries_a_job_that_runs_past_its_timeout() {
-      let job = Job::new(7, "default".into(), "hang".into(), json!(null));
+      let job = Job::new(7, "default".into(), "hang".into(), json!(null), JobState::Running);
       let options = toml::from_str("timeout = 0").unwrap();
 
       assert_eq!(
@@ -571,7 +601,13 @@ mod tests {
     async fn it_retries_a_job_whose_middleware_panics() {
       let backend = Spy::default();
       let router = Router::new().with_middleware(Panic);
-      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+      let job = Job::new(
+        7,
+        "default".into(),
+        "check_name".into(),
+        json!("ada"),
+        JobState::Running,
+      );
 
       run(&backend, &router, &JobSettings::default(), job).await;
 
@@ -582,7 +618,13 @@ mod tests {
     async fn it_shows_the_middleware_a_panic_as_the_job_error() {
       let notes = Arc::default();
       let router = Router::new().with_middleware(Note(Arc::clone(&notes)));
-      let job = Job::new(7, "default".into(), "panic_with".into(), json!("boom"));
+      let job = Job::new(
+        7,
+        "default".into(),
+        "panic_with".into(),
+        json!("boom"),
+        JobState::Running,
+      );
 
       run(&Spy::default(), &router, &JobSettings::default(), job).await;
 
@@ -596,7 +638,7 @@ mod tests {
     async fn it_runs_the_middleware_around_the_job() {
       let notes = Arc::default();
       let router = Router::new().with_middleware(Note(Arc::clone(&notes)));
-      let job = Job::new(7, "default".into(), "check_name".into(), json!(""));
+      let job = Job::new(7, "default".into(), "check_name".into(), json!(""), JobState::Running);
 
       run(&Spy::default(), &router, &JobSettings::default(), job).await;
 
@@ -608,7 +650,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_waits_longer_after_each_attempt() {
-      let job = Job::new(7, "default".into(), "check_name".into(), json!("")).with_attempt(2);
+      let job = Job::new(7, "default".into(), "check_name".into(), json!(""), JobState::Running).with_attempt(2);
 
       assert_eq!(
         ran_with(job, JobSettings::default()).await,

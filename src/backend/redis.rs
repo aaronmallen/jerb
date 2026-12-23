@@ -4,7 +4,19 @@ use async_trait::async_trait;
 use redis::{AsyncCommands, Client, FromRedisValue, Script, aio::ConnectionManager};
 use serde_json::Value;
 
-use super::{Backend, Error, Job, Outcome, Stats};
+use super::{Backend, Error, Job, JobState, Outcome, Stats};
+
+const FIELDS: [&str; 9] = [
+  "queue",
+  "name",
+  "args",
+  "attempt",
+  "error",
+  "backtrace",
+  "enqueued_at",
+  "started_at",
+  "finished_at",
+];
 
 type Stored = (
   String,
@@ -45,7 +57,10 @@ impl Redis {
       .await?;
     waiting.sort_unstable_by_key(|&(id, at)| (at, id));
     self
-      .load(waiting.into_iter().map(|(id, at)| (id, Some(at))).collect())
+      .load(
+        waiting.into_iter().map(|(id, at)| (id, Some(at))).collect(),
+        JobState::waiting,
+      )
       .await
   }
 
@@ -80,43 +95,23 @@ impl Redis {
     )
   }
 
-  async fn load(&self, ids: Vec<(i64, Option<u64>)>) -> Result<Vec<Job>, Error> {
+  async fn load(&self, ids: Vec<(i64, Option<u64>)>, state: fn(u32) -> JobState) -> Result<Vec<Job>, Error> {
     if ids.is_empty() {
       return Ok(Vec::new());
     }
     let mut connection = self.connection.clone();
     let mut pipe = redis::pipe();
     for (id, _) in &ids {
-      pipe.hmget(
-        format!("{}job:{id}", self.prefix),
-        &[
-          "queue",
-          "name",
-          "args",
-          "attempt",
-          "error",
-          "backtrace",
-          "enqueued_at",
-          "started_at",
-          "finished_at",
-        ],
-      );
+      pipe.hmget(format!("{}job:{id}", self.prefix), &FIELDS);
     }
     let fields: Vec<Stored> = pipe.query_async(&mut connection).await?;
     ids
       .into_iter()
       .zip(fields)
-      .map(
-        |((id, run_at), (queue, name, args, attempt, error, backtrace, enqueued, started, finished))| {
-          Ok(
-            job((id, queue, name, args, attempt))?
-              .with_error(error)
-              .with_backtrace(backtrace)
-              .with_times(enqueued, started, finished)
-              .with_run_at(run_at.map(|at| UNIX_EPOCH + Duration::from_millis(at))),
-          )
-        },
-      )
+      .map(|((id, run_at), fields)| {
+        let state = state(fields.3);
+        stored(id, fields, run_at, state)
+      })
       .collect()
   }
 
@@ -150,7 +145,11 @@ impl Backend for Redis {
       .await?;
     claimed
       .map(|(id, queue, name, args, attempt, enqueued)| {
-        Ok(job((id, queue, name, args, attempt))?.with_times(enqueued, Some(now), None))
+        Ok(
+          Job::new(id, queue, name, serde_json::from_str(&args)?, JobState::Running)
+            .with_attempt(attempt)
+            .with_times(enqueued, Some(now), None),
+        )
       })
       .transpose()
   }
@@ -162,7 +161,9 @@ impl Backend for Redis {
   async fn dead(&self) -> Result<Vec<Job>, Error> {
     let mut connection = self.connection.clone();
     let ids: Vec<i64> = connection.zrange(format!("{}dead", self.prefix), 0, -1).await?;
-    self.load(ids.into_iter().map(|id| (id, None)).collect()).await
+    self
+      .load(ids.into_iter().map(|id| (id, None)).collect(), |_| JobState::Dead)
+      .await
   }
 
   async fn delete(&self, _id: i64) -> Result<(), Error> {
@@ -297,8 +298,32 @@ impl Backend for Redis {
     }
   }
 
-  async fn find(&self, _id: i64) -> Result<Option<Job>, Error> {
-    Err(Error::Unsupported("find"))
+  async fn find(&self, id: i64) -> Result<Option<Job>, Error> {
+    let job = format!("{}job:{id}", self.prefix);
+    let (found, dead, running, run_at, fields): (bool, Option<f64>, Option<f64>, Option<u64>, redis::Value) =
+      redis::pipe()
+        .atomic()
+        .exists(&job)
+        .zscore(format!("{}dead", self.prefix), id)
+        .zscore(format!("{}running", self.prefix), id)
+        .zscore(format!("{}scheduled", self.prefix), id)
+        .hmget(&job, &FIELDS)
+        .query_async(&mut self.connection.clone())
+        .await?;
+    if !found {
+      return Ok(None);
+    }
+    let fields: Stored = redis::from_redis_value(fields).map_err(redis::RedisError::from)?;
+    let state = if dead.is_some() {
+      JobState::Dead
+    } else if running.is_some() {
+      JobState::Running
+    } else if run_at.is_some_and(|at| i64::try_from(at).unwrap_or(i64::MAX) >= millis(SystemTime::now())) {
+      JobState::waiting(fields.3)
+    } else {
+      JobState::Queued
+    };
+    stored(id, fields, run_at, state).map(Some)
   }
 
   async fn queued(&self) -> Result<Vec<Job>, Error> {
@@ -331,13 +356,25 @@ impl Backend for Redis {
   }
 }
 
-fn job((id, queue, name, args, attempt): (i64, String, String, String, u32)) -> Result<Job, Error> {
-  Ok(Job::new(id, queue, name, serde_json::from_str(&args)?).with_attempt(attempt))
-}
-
 fn millis(at: SystemTime) -> i64 {
   at.duration_since(UNIX_EPOCH)
     .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn stored(
+  id: i64,
+  (queue, name, args, attempt, error, backtrace, enqueued, started, finished): Stored,
+  run_at: Option<u64>,
+  state: JobState,
+) -> Result<Job, Error> {
+  Ok(
+    Job::new(id, queue, name, serde_json::from_str(&args)?, state)
+      .with_attempt(attempt)
+      .with_error(error)
+      .with_backtrace(backtrace)
+      .with_times(enqueued, started, finished)
+      .with_run_at(run_at.map(|at| UNIX_EPOCH + Duration::from_millis(at))),
+  )
 }
 
 #[cfg(test)]

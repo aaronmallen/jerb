@@ -3,6 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use getset::{CopyGetters, Getters};
 use serde_json::Value;
 
+use super::JobState;
+
 /// A job a backend holds.
 #[derive(Clone, CopyGetters, Debug, Getters, PartialEq)]
 pub struct Job {
@@ -40,10 +42,13 @@ pub struct Job {
   /// When the job was last claimed, `None` when no worker has claimed it.
   #[get_copy = "pub"]
   started_at: Option<SystemTime>,
+  /// Where the job stood when the backend read it. It can move on right after.
+  #[get_copy = "pub"]
+  state: JobState,
 }
 
 impl Job {
-  pub(crate) const fn new(id: i64, queue: String, name: String, args: Value) -> Self {
+  pub(crate) const fn new(id: i64, queue: String, name: String, args: Value, state: JobState) -> Self {
     Self {
       args,
       attempt: 0,
@@ -56,6 +61,7 @@ impl Job {
       queue,
       run_at: None,
       started_at: None,
+      state,
     }
   }
 

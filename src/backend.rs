@@ -2,6 +2,7 @@
 mod conformance;
 mod error;
 mod job;
+mod job_state;
 mod outcome;
 #[cfg(feature = "redis")]
 mod redis;
@@ -14,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 pub use error::Error;
 pub use job::Job;
+pub use job_state::JobState;
 pub use outcome::Outcome;
 #[cfg(feature = "redis")]
 pub use redis::Redis;

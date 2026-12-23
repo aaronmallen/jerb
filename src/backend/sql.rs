@@ -22,7 +22,7 @@ use sea_orm_migration::MigratorTrait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Backend, Error, Job, Outcome, Stats};
+use super::{Backend, Error, Job, JobState, Outcome, Stats};
 
 /// A [`Backend`] on a SQL database, built on SeaORM.
 pub struct Sql {
@@ -49,10 +49,11 @@ impl Backend for Sql {
     if self.db.get_database_backend() == DbBackend::MySql {
       return claim_locked(&self.db, queues).await;
     }
-    let claimed = claiming(millis(SystemTime::now()))
+    let now = millis(SystemTime::now());
+    let claimed = claiming(now)
       .filter(
         Column::Id.in_subquery(
-          next(queues)
+          next(queues, now)
             .select_only()
             .column(Column::Id)
             .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
@@ -61,7 +62,7 @@ impl Backend for Sql {
       )
       .exec_with_returning(&self.db)
       .await?;
-    Ok(claimed.into_iter().next().map(job))
+    Ok(claimed.into_iter().next().map(|claimed| job(claimed, now)))
   }
 
   async fn completed(&self, limit: u64) -> Result<Vec<Job>, Error> {
@@ -72,7 +73,7 @@ impl Backend for Sql {
       .limit(limit)
       .all(&self.db)
       .await?;
-    Ok(completed.into_iter().map(job).collect())
+    Ok(jobs(completed, millis(SystemTime::now())))
   }
 
   async fn dead(&self) -> Result<Vec<Job>, Error> {
@@ -81,7 +82,7 @@ impl Backend for Sql {
       .order_by_asc(Column::Id)
       .all(&self.db)
       .await?;
-    Ok(dead.into_iter().map(job).collect())
+    Ok(jobs(dead, millis(SystemTime::now())))
   }
 
   async fn delete(&self, id: i64) -> Result<(), Error> {
@@ -349,24 +350,26 @@ impl Backend for Sql {
       Entity::find()
         .filter(Column::Status.eq(Status::Pending))
         .filter(Column::Queue.eq(queue))
-        .filter(due())
+        .filter(due(millis(SystemTime::now())))
         .count(&self.db)
         .await?,
     )
   }
 
   async fn find(&self, id: i64) -> Result<Option<Job>, Error> {
-    Ok(Entity::find_by_id(id).one(&self.db).await?.map(job))
+    let now = millis(SystemTime::now());
+    Ok(Entity::find_by_id(id).one(&self.db).await?.map(|found| job(found, now)))
   }
 
   async fn queued(&self) -> Result<Vec<Job>, Error> {
+    let now = millis(SystemTime::now());
     let queued = Entity::find()
       .filter(Column::Status.eq(Status::Pending))
-      .filter(due())
+      .filter(due(now))
       .order_by_asc(Column::Id)
       .all(&self.db)
       .await?;
-    Ok(queued.into_iter().map(job).collect())
+    Ok(jobs(queued, now))
   }
 
   async fn running(&self) -> Result<Vec<Job>, Error> {
@@ -375,33 +378,35 @@ impl Backend for Sql {
       .order_by_asc(Column::Id)
       .all(&self.db)
       .await?;
-    Ok(running.into_iter().map(job).collect())
+    Ok(jobs(running, millis(SystemTime::now())))
   }
 }
 
-fn due() -> Condition {
-  Condition::any()
-    .add(Column::RunAt.is_null())
-    .add(Column::RunAt.lt(millis(SystemTime::now())))
+fn due(now: i64) -> Condition {
+  Condition::any().add(Column::RunAt.is_null()).add(Column::RunAt.lt(now))
 }
 
 async fn claim_locked(db: &DatabaseConnection, queues: &[&str]) -> Result<Option<Job>, Error> {
   let txn = db.begin().await?;
-  let Some(next) = next(queues)
+  let now = millis(SystemTime::now());
+  let Some(next) = next(queues, now)
     .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
     .one(&txn)
     .await?
   else {
     return Ok(None);
   };
-  let now = millis(SystemTime::now());
   claiming(now).filter(Column::Id.eq(next.id)).exec(&txn).await?;
   txn.commit().await?;
-  Ok(Some(job(entity::Model {
-    claimed_at: Some(now),
-    finished_at: None,
-    ..next
-  })))
+  Ok(Some(job(
+    entity::Model {
+      claimed_at: Some(now),
+      finished_at: None,
+      status: Status::Running,
+      ..next
+    },
+    now,
+  )))
 }
 
 fn claiming(now: i64) -> UpdateMany<Entity> {
@@ -479,9 +484,17 @@ async fn insert_unique(db: &impl ConnectionTrait, queue: &str, name: &str, args:
   }
 }
 
-fn job(model: entity::Model) -> Job {
-  Job::new(model.id, model.queue, model.name, model.args)
-    .with_attempt(model.attempt.cast_unsigned())
+fn job(model: entity::Model, now: i64) -> Job {
+  let attempt = model.attempt.cast_unsigned();
+  let state = match model.status {
+    Status::Failed => JobState::Dead,
+    Status::Finished => JobState::Finished,
+    Status::Pending if model.run_at.is_some_and(|at| at >= now) => JobState::waiting(attempt),
+    Status::Pending => JobState::Queued,
+    Status::Running => JobState::Running,
+  };
+  Job::new(model.id, model.queue, model.name, model.args, state)
+    .with_attempt(attempt)
     .with_backtrace(model.backtrace)
     .with_error(model.error)
     .with_times(model.enqueued_at, model.claimed_at, model.finished_at)
@@ -493,12 +506,16 @@ fn job(model: entity::Model) -> Job {
     )
 }
 
+fn jobs(models: Vec<entity::Model>, now: i64) -> Vec<Job> {
+  models.into_iter().map(|model| job(model, now)).collect()
+}
+
 fn millis(at: SystemTime) -> i64 {
   at.duration_since(UNIX_EPOCH)
     .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn next(queues: &[&str]) -> Select<Entity> {
+fn next(queues: &[&str], now: i64) -> Select<Entity> {
   Entity::find()
     .filter(Column::Status.eq(Status::Pending))
     .filter(Column::Queue.is_in(queues.iter().copied()))
@@ -510,7 +527,7 @@ fn next(queues: &[&str]) -> Select<Entity> {
           .into_query(),
       ),
     )
-    .filter(due())
+    .filter(due(now))
     .order_by_asc(Column::Id)
     .limit(1)
 }
@@ -546,15 +563,16 @@ async fn settle(db: &DatabaseConnection, id: i64, status: Status, failure: Optio
 }
 
 async fn waiting(db: &DatabaseConnection, attempt: impl IntoCondition) -> Result<Vec<Job>, Error> {
+  let now = millis(SystemTime::now());
   let waiting = Entity::find()
     .filter(Column::Status.eq(Status::Pending))
     .filter(attempt)
-    .filter(Column::RunAt.gte(millis(SystemTime::now())))
+    .filter(Column::RunAt.gte(now))
     .order_by_asc(Column::RunAt)
     .order_by_asc(Column::Id)
     .all(db)
     .await?;
-  Ok(waiting.into_iter().map(job).collect())
+  Ok(jobs(waiting, now))
 }
 
 #[cfg(test)]
@@ -720,6 +738,37 @@ mod tests {
       #[tokio::test]
       async fn it_finds_nothing_for_an_unknown_id() {
         assert_eq!(backend().await.find(99).await.unwrap(), None);
+      }
+    }
+
+    mod state {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      databases::on_each_database!(it_matches_the_finished_queued_and_running_lists);
+
+      async fn it_matches_the_finished_queued_and_running_lists(url: String) {
+        let backend = Sql::connect(&url).await.unwrap();
+        let finished = backend.push("default", "a", Value::Null).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.finish(finished).await.unwrap();
+        backend.push("default", "b", Value::Null).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.push("default", "c", Value::Null).await.unwrap();
+
+        assert_eq!(
+          backend.find(finished).await.unwrap().map(|job| job.state()),
+          Some(JobState::Finished)
+        );
+        assert_eq!(
+          (
+            backend.completed(1).await.unwrap()[0].state(),
+            backend.queued().await.unwrap()[0].state(),
+            backend.running().await.unwrap()[0].state()
+          ),
+          (JobState::Finished, JobState::Queued, JobState::Running)
+        );
       }
     }
 

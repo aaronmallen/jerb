@@ -7,7 +7,7 @@ macro_rules! conformance {
 
     use serde_json::json;
 
-    use $crate::backend::{Backend, Error};
+    use $crate::backend::{Backend, Error, JobState};
 
     mod claim {
       use pretty_assertions::assert_eq;
@@ -835,6 +835,91 @@ macro_rules! conformance {
         let scheduled: Vec<_> = backend.scheduled().await.unwrap().iter().map(|job| job.id()).collect();
 
         assert_eq!(scheduled, vec![sooner, later]);
+      }
+    }
+
+    mod state {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      async fn state(backend: &impl Backend, id: i64) -> Option<JobState> {
+        backend.find(id).await.unwrap().map(|job| job.state())
+      }
+
+      #[tokio::test]
+      async fn it_is_queued_until_a_claim_and_then_running() {
+        let backend = $backend;
+        let id = backend.push("default", "send_email", json!(null)).await.unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Queued));
+        assert_eq!(
+          backend.claim(&["default"]).await.unwrap().map(|job| job.state()),
+          Some(JobState::Running)
+        );
+        assert_eq!(state(&backend, id).await, Some(JobState::Running));
+      }
+
+      #[tokio::test]
+      async fn it_is_dead_after_a_fail() {
+        let backend = $backend;
+        let id = backend.push("default", "send_email", json!(null)).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.fail(id, "boom", "trace").await.unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Dead));
+        assert_eq!(backend.dead().await.unwrap()[0].state(), JobState::Dead);
+      }
+
+      #[tokio::test]
+      async fn it_is_none_for_an_unknown_job() {
+        let backend = $backend;
+
+        assert_eq!(state(&backend, 99).await, None);
+      }
+
+      #[tokio::test]
+      async fn it_is_queued_once_the_time_of_a_retry_has_come() {
+        let backend = $backend;
+        let id = backend.push("default", "send_email", json!(null)).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.retry(id, "boom", "trace", SystemTime::now() - Duration::from_secs(1)).await.unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Queued));
+      }
+
+      #[tokio::test]
+      async fn it_is_queued_once_the_time_of_a_scheduled_job_has_come() {
+        let backend = $backend;
+        let id = backend
+          .push_at("default", "send_email", json!(null), SystemTime::now() - Duration::from_secs(1))
+          .await
+          .unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Queued));
+      }
+
+      #[tokio::test]
+      async fn it_is_retrying_while_the_job_waits_after_a_failed_run() {
+        let backend = $backend;
+        let id = backend.push("default", "send_email", json!(null)).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.retry(id, "boom", "trace", SystemTime::now() + Duration::from_secs(60)).await.unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Retrying));
+        assert_eq!(backend.retries().await.unwrap()[0].state(), JobState::Retrying);
+      }
+
+      #[tokio::test]
+      async fn it_is_scheduled_while_the_job_waits_for_its_time() {
+        let backend = $backend;
+        let id = backend
+          .push_at("default", "send_email", json!(null), SystemTime::now() + Duration::from_secs(60))
+          .await
+          .unwrap();
+
+        assert_eq!(state(&backend, id).await, Some(JobState::Scheduled));
+        assert_eq!(backend.scheduled().await.unwrap()[0].state(), JobState::Scheduled);
       }
     }
 
