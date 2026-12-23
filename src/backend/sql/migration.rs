@@ -9,6 +9,7 @@ mod m20261023_000009_create_paused_queues;
 mod m20261023_000012_add_schedule_enabled;
 mod m20261023_000016_add_job_schedule;
 mod m20261222_000001_add_finished_indexes;
+mod m20261222_000002_add_schedule_cron;
 
 use m20261023_000002_add_run_at::AddRunAt;
 use m20261023_000004_add_unique_key::AddUniqueKey;
@@ -19,6 +20,7 @@ use m20261023_000008_add_backtrace::AddBacktrace;
 use m20261023_000012_add_schedule_enabled::AddScheduleEnabled;
 use m20261023_000016_add_job_schedule::AddJobSchedule;
 use m20261222_000001_add_finished_indexes::AddFinishedIndexes;
+use m20261222_000002_add_schedule_cron::AddScheduleCron;
 use sea_orm_migration::{prelude::*, schema::*};
 
 pub struct Migrator;
@@ -43,6 +45,7 @@ impl MigratorTrait for Migrator {
       Box::new(AddScheduleEnabled),
       Box::new(AddJobSchedule),
       Box::new(AddFinishedIndexes),
+      Box::new(AddScheduleCron),
     ]
   }
 }

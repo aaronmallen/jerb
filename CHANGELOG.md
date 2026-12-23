@@ -7,6 +7,9 @@ This file records each notable change to Jerb. It follows
 
 ### Added
 
+- `Client::set_schedule_cron` changes the cron a schedule fires on while the app runs, for every process on the store.
+  `Client::reset_schedule_cron` goes back to the one in the settings. `ScheduleStatus::cron` gives the cron in use and
+  `ScheduleStatus::default_cron` the one in the settings. Redis refuses both calls.
 - `Client::in_transaction` enqueues a job inside a SeaORM transaction the app holds, now, at a time or after a delay.
   The job and the app's data are saved together or not at all. Redis has no such call.
 - The `keep_finished` setting deletes finished jobs older than a number of seconds. Without it, Jerb keeps them all.
@@ -27,7 +30,6 @@ This file records each notable change to Jerb. It follows
 
 - A worker that cannot save the result of a job tries again for about 6 seconds, then reports it as a `tracing` event.
   Before, it dropped the error, and the job ran again after its timeout.
-
 - A job or middleware that panics no longer ends its worker. The panic counts as a failed run, with its message as the
   error, so the job retries or goes to the dead set.
 

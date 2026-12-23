@@ -108,6 +108,7 @@ impl Backend for Sql {
   async fn fire(&self, schedule: &str, at: i64, queue: &str, name: &str, args: Value) -> Result<Option<i64>, Error> {
     let txn = self.db.begin().await?;
     schedule::Entity::insert(schedule::ActiveModel {
+      cron: Set(None),
       enabled: Set(true),
       fired_at: Set(i64::MIN),
       name: Set(schedule.to_owned()),
@@ -314,6 +315,11 @@ impl Backend for Sql {
     Ok(())
   }
 
+  async fn schedule_cron(&self, schedule: &str) -> Result<Option<String>, Error> {
+    let found = schedule::Entity::find_by_id(schedule).one(&self.db).await?;
+    Ok(found.and_then(|found| found.cron))
+  }
+
   async fn schedule_enabled(&self, schedule: &str) -> Result<bool, Error> {
     let found = schedule::Entity::find_by_id(schedule).one(&self.db).await?;
     Ok(found.is_none_or(|found| found.enabled))
@@ -323,8 +329,26 @@ impl Backend for Sql {
     waiting(&self.db, Column::Attempt.eq(0)).await
   }
 
+  async fn set_schedule_cron(&self, schedule: &str, cron: Option<&str>) -> Result<(), Error> {
+    schedule::Entity::insert(schedule::ActiveModel {
+      cron: Set(cron.map(ToOwned::to_owned)),
+      enabled: Set(true),
+      fired_at: Set(i64::MIN),
+      name: Set(schedule.to_owned()),
+    })
+    .on_conflict(
+      OnConflict::column(schedule::Column::Name)
+        .update_column(schedule::Column::Cron)
+        .to_owned(),
+    )
+    .exec_without_returning(&self.db)
+    .await?;
+    Ok(())
+  }
+
   async fn set_schedule_enabled(&self, schedule: &str, enabled: bool) -> Result<(), Error> {
     schedule::Entity::insert(schedule::ActiveModel {
+      cron: Set(None),
       enabled: Set(enabled),
       fired_at: Set(i64::MIN),
       name: Set(schedule.to_owned()),

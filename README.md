@@ -151,7 +151,7 @@ as WAL mode when you connect.
 
 Redis supports job execution, delayed jobs, retries, unique jobs and cron
 schedules. Some management features, including queue pausing, job deletion,
-statistics and schedule switches, require a SQL backend.
+statistics, schedule switches and cron changes, require a SQL backend.
 
 ## Working with jobs
 
@@ -163,6 +163,17 @@ The returned `Client` supports delayed jobs through `enqueue_in` and `enqueue_at
 It also provides methods to inspect jobs, pause and resume queues, retry a job
 with `run_now`, and trigger a schedule with `fire_now`. Support for these
 operations depends on the backend.
+
+Change when a schedule fires while your application runs:
+
+```rust
+client.set_schedule_cron("morning_greeting", "30 7 * * *").await?;
+client.reset_schedule_cron("morning_greeting").await?;
+```
+
+The store keeps the new cron across restarts until you reset it, and a change to the
+settings does not clear it. Your process plans the schedule again at once, and every other
+process within a minute. A schedule that is off stays off. Redis refuses both calls.
 
 Enqueue a job inside your own transaction, so the job and the data it is about are saved
 together or not at all:

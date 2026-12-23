@@ -8,9 +8,10 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::{
-  Enqueue, Error as JerbError, QueueWorkers, ScheduleStatus, Settings,
+  Enqueue, Error as JerbError, QueueWorkers, Schedule, ScheduleStatus, Settings,
   backend::{Backend, Job, Stats},
   busy::Busy,
+  scheduler,
   stop::Stop,
 };
 
@@ -56,11 +57,7 @@ impl Client {
   /// The next cron fire is not affected. Errors when the settings name no such schedule, and on a backend that does not
   /// support it.
   pub async fn fire_now(&self, name: &str) -> Result<i64, Box<dyn Error + Send + Sync>> {
-    let schedule = self
-      .settings
-      .schedules()
-      .get(name)
-      .ok_or_else(|| JerbError::UnknownSchedule(name.to_owned()))?;
+    let schedule = self.schedule(name)?;
     Ok(
       self
         .backend
@@ -74,6 +71,15 @@ impl Client {
     )
   }
 
+  /// Puts the schedule `name` back on the cron in the settings, for every process on the store, as
+  /// [`set_schedule_cron`](Self::set_schedule_cron) says. Errors when the settings name no such schedule, and on Redis.
+  pub async fn reset_schedule_cron(&self, name: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    self.schedule(name)?;
+    self.backend.set_schedule_cron(name, None).await?;
+    self.stop.wake();
+    Ok(())
+  }
+
   /// Makes a scheduled, waiting-to-retry or dead job due now, so the next claim runs it. Errors for a job that is
   /// running, finished or unknown, and on a backend that does not support it.
   pub async fn run_now(&self, id: i64) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -85,21 +91,38 @@ impl Client {
     Ok(self.backend.schedule_enabled(name).await?)
   }
 
-  /// Lists each schedule in the settings with its cron expression, whether it is on, its last and next fire and how
+  /// Lists each schedule in the settings with the cron it fires on and the one in the settings, whether it is on, its last and next fire and how
   /// its last job ended, sorted by name. Errors on a backend that does not support it.
   pub async fn schedules(&self) -> Result<Vec<ScheduleStatus>, Box<dyn Error + Send + Sync>> {
     let mut names: Vec<_> = self.settings.schedules().keys().collect();
     names.sort();
     let mut statuses = Vec::new();
     for name in names {
+      let schedule = &self.settings.schedules()[name];
       statuses.push(ScheduleStatus::new(
         name,
-        &self.settings.schedules()[name],
+        schedule,
+        scheduler::cron(&*self.backend, name, schedule).await?,
         self.backend.schedule_enabled(name).await?,
         self.backend.last_run(name).await?,
-      )?);
+      ));
     }
     Ok(statuses)
+  }
+
+  /// Makes the schedule `name` fire on `cron` in place of the cron in the settings, for every process on the store. This
+  /// process plans the schedule again at once, and every other one within a minute. The store keeps `cron` across restarts
+  /// and changes to the settings, until [`reset_schedule_cron`](Self::reset_schedule_cron). A schedule that is off stays
+  /// off.
+  ///
+  /// Errors and stores nothing when `cron` does not parse or the settings name no such schedule, and on Redis, which
+  /// cannot hold the change.
+  pub async fn set_schedule_cron(&self, name: &str, cron: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    self.schedule(name)?;
+    scheduler::parse(name, cron)?;
+    self.backend.set_schedule_cron(name, Some(cron)).await?;
+    self.stop.wake();
+    Ok(())
   }
 
   /// Switches the schedule `name` on or off, for every process on the store. An off schedule enqueues nothing, and
@@ -177,6 +200,14 @@ impl Client {
 
   pub(crate) fn busy(&self) -> Arc<Busy> {
     self.busy.clone()
+  }
+
+  fn schedule(&self, name: &str) -> Result<&Schedule, JerbError> {
+    self
+      .settings
+      .schedules()
+      .get(name)
+      .ok_or_else(|| JerbError::UnknownSchedule(name.to_owned()))
   }
 
   pub(crate) const fn stopping(&self) -> &Arc<Stop> {
@@ -607,6 +638,147 @@ mod tests {
         client.set_schedule_enabled("digest", false).await.unwrap();
 
         assert!(!client.schedules().await.unwrap()[0].enabled());
+      }
+    }
+
+    mod set_schedule_cron {
+      use chrono::{DateTime, Timelike, Utc};
+      use pretty_assertions::assert_eq;
+      use sea_orm::{ConnectionTrait, Database, DatabaseConnection, Statement};
+
+      use super::*;
+      use crate::backend::databases;
+
+      databases::on_each_database!(
+        it_fires_on_the_cron_until_a_reset,
+        it_keeps_an_off_schedule_off,
+        it_refuses_a_bad_cron_and_an_unknown_name,
+        it_reports_the_cron_in_use_and_the_default,
+      );
+
+      const EVEN: &str = "*/2 * * * * *";
+      const ODD: &str = "1-59/2 * * * * *";
+
+      async fn started(url: &str) -> (Client, Arc<Sql>) {
+        let backend = Arc::new(Sql::connect(url).await.unwrap());
+        let settings: Settings = toml::from_str(&format!(
+          "backend = \"sqlite\"\nurl = \"\"\n[schedules.digest]\ncron = \"{EVEN}\"\njob = \"send_email\""
+        ))
+        .unwrap();
+        let client = Client::new(backend.clone(), settings.clone());
+        scheduler::start(backend.clone(), &settings, client.stopping()).unwrap();
+        (client, backend)
+      }
+
+      async fn fired_at(db: &DatabaseConnection) -> Option<i64> {
+        let sql = "SELECT fired_at FROM jerb_schedules";
+        let row = db
+          .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+          .await
+          .unwrap();
+        row.map(|row| row.try_get("", "fired_at").unwrap())
+      }
+
+      /// Waits for a new fire on a second of the wanted parity, then checks that the one after it has the same.
+      async fn assert_fires(db: &DatabaseConnection, odd: bool) {
+        let next = async |after: Option<i64>, wanted: &dyn Fn(i64) -> bool| {
+          tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+              match fired_at(db).await {
+                Some(at) if Some(at) > after && wanted(at) => return at,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+              }
+            }
+          })
+          .await
+          .unwrap()
+        };
+        let is_odd = |at: i64| at.rem_euclid(2) == 1;
+        let first = next(fired_at(db).await, &|at| at > 0 && is_odd(at) == odd).await;
+        assert_eq!(is_odd(next(Some(first), &|_| true).await), odd);
+      }
+
+      async fn it_fires_on_the_cron_until_a_reset(url: String) {
+        let (client, _) = started(&url).await;
+        let db = Database::connect(&url).await.unwrap();
+        assert_fires(&db, false).await;
+
+        client.set_schedule_cron("digest", ODD).await.unwrap();
+        assert_fires(&db, true).await;
+
+        client.reset_schedule_cron("digest").await.unwrap();
+        assert_fires(&db, false).await;
+      }
+
+      async fn it_keeps_an_off_schedule_off(url: String) {
+        let (client, _) = started(&url).await;
+        let db = Database::connect(&url).await.unwrap();
+        client.set_schedule_enabled("digest", false).await.unwrap();
+
+        client.set_schedule_cron("digest", ODD).await.unwrap();
+
+        let before = fired_at(&db).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(fired_at(&db).await, before);
+        assert!(!client.schedule_enabled("digest").await.unwrap());
+        client.set_schedule_enabled("digest", true).await.unwrap();
+        assert_fires(&db, true).await;
+      }
+
+      async fn it_refuses_a_bad_cron_and_an_unknown_name(url: String) {
+        let (client, backend) = started(&url).await;
+
+        let bad = client.set_schedule_cron("digest", "not a cron").await.unwrap_err();
+        let unknown = client.set_schedule_cron("sweep", ODD).await.unwrap_err();
+        let reset = client.reset_schedule_cron("sweep").await.unwrap_err();
+
+        assert!(matches!(bad.downcast_ref(), Some(JerbError::Cron(name, _)) if name == "digest"));
+        for error in [unknown, reset] {
+          assert!(matches!(error.downcast_ref(), Some(JerbError::UnknownSchedule(name)) if name == "sweep"));
+        }
+        for name in ["digest", "sweep"] {
+          assert_eq!(backend.schedule_cron(name).await.unwrap(), None);
+        }
+      }
+
+      async fn it_reports_the_cron_in_use_and_the_default(url: String) {
+        let (client, _) = started(&url).await;
+
+        client.set_schedule_cron("digest", "30 4 * * *").await.unwrap();
+
+        let status = client.schedules().await.unwrap().remove(0);
+        let next = DateTime::<Utc>::from(status.next_fire().unwrap());
+        assert_eq!(
+          (status.cron().as_str(), status.default_cron().as_str()),
+          ("30 4 * * *", EVEN)
+        );
+        assert_eq!((next.hour(), next.minute(), next.second()), (4, 30, 0));
+
+        client.reset_schedule_cron("digest").await.unwrap();
+        assert_eq!(client.schedules().await.unwrap()[0].cron(), EVEN);
+      }
+
+      #[cfg(feature = "redis")]
+      #[tokio::test]
+      async fn it_errors_on_redis() {
+        let Ok(url) = std::env::var("JERB_TEST_REDIS_URL") else {
+          return;
+        };
+        let backend = Arc::new(crate::backend::Redis::connect(&url).await.unwrap());
+        let settings =
+          toml::from_str("backend = \"redis\"\nurl = \"\"\n[schedules.digest]\ncron = \"0 0 * * *\"\njob = \"a\"")
+            .unwrap();
+        let client = Client::new(backend, settings);
+
+        for error in [
+          client.set_schedule_cron("digest", ODD).await.unwrap_err(),
+          client.reset_schedule_cron("digest").await.unwrap_err(),
+        ] {
+          assert_eq!(
+            error.to_string(),
+            "the backend does not support changing the cron of a schedule"
+          );
+        }
       }
     }
 

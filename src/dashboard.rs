@@ -4,8 +4,9 @@ use axum::{Router, extract::State, http::StatusCode, response::Html, routing::ge
 use chrono::{DateTime, SecondsFormat, Utc};
 
 use crate::{
-  Settings,
-  backend::{Backend, Error, Job},
+  Error, Settings,
+  backend::{Backend, Job},
+  scheduler,
 };
 
 #[derive(Clone)]
@@ -69,7 +70,7 @@ async fn page(backend: &dyn Backend, settings: &Settings) -> Result<String, Erro
     html += &format!(
       "<tr><td>{}<td>{}<td>{}<td>{}",
       escape(name),
-      escape(schedule.cron()),
+      escape(&scheduler::cron(backend, name, schedule).await?.0),
       escape(schedule.job()),
       escape(&schedule.args().to_string()),
     );
@@ -96,7 +97,10 @@ mod tests {
   use crate::{Client, backend::Sql};
 
   async fn section(title: &str) -> String {
-    let backend = Arc::new(Sql::connect("sqlite::memory:").await.unwrap());
+    section_of(Arc::new(Sql::connect("sqlite::memory:").await.unwrap()), title).await
+  }
+
+  async fn section_of(backend: Arc<Sql>, title: &str) -> String {
     let retry = backend.push("default", "resize_image", json!(null)).await.unwrap();
     backend.claim(&["default"]).await.unwrap();
     backend
@@ -195,6 +199,23 @@ mod tests {
         concat!(
           "<h2>Schedules</h2><table><tr><th>Schedule<th>Cron<th>Job<th>Args",
           "<tr><td>nightly_digest<td>0 0 * * *<td>send_digest<td>null"
+        )
+      );
+    }
+
+    #[tokio::test]
+    async fn it_shows_the_cron_set_in_place_of_the_one_in_the_settings() {
+      let backend = Arc::new(Sql::connect("sqlite::memory:").await.unwrap());
+      backend
+        .set_schedule_cron("nightly_digest", Some("30 4 * * *"))
+        .await
+        .unwrap();
+
+      assert_eq!(
+        section_of(backend, "Schedules").await,
+        concat!(
+          "<h2>Schedules</h2><table><tr><th>Schedule<th>Cron<th>Job<th>Args",
+          "<tr><td>nightly_digest<td>30 4 * * *<td>send_digest<td>null"
         )
       );
     }

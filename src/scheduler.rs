@@ -1,4 +1,4 @@
-use std::{str::FromStr, sync::Arc};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use croner::Cron;
@@ -9,11 +9,28 @@ use crate::{
   stop::{Stop, Stopped},
 };
 
+/// The cron `schedule` fires on: the one set in the store, or the one in the settings when the store holds none that
+/// parses.
+pub(crate) async fn cron(backend: &dyn Backend, name: &str, schedule: &Schedule) -> Result<(String, Cron), Error> {
+  if let Some(set) = backend.schedule_cron(name).await?
+    && let Ok(cron) = Cron::from_str(&set)
+  {
+    return Ok((set, cron));
+  }
+  let cron = parse(name, schedule.cron())?;
+  Ok((schedule.cron().clone(), cron))
+}
+
+pub(crate) fn parse(name: &str, cron: &str) -> Result<Cron, Error> {
+  Cron::from_str(cron).map_err(|source| Error::Cron(name.to_owned(), source))
+}
+
+/// Spawns a task for each schedule in `settings`. Each reads its cron from the store again when `stop` wakes it, and at
+/// least every 30 seconds.
 pub(crate) fn start(backend: Arc<dyn Backend>, settings: &Settings, stop: &Stop) -> Result<(), Error> {
   let mut crons = Vec::new();
   for (name, schedule) in settings.schedules() {
-    let cron = Cron::from_str(schedule.cron()).map_err(|source| Error::Cron(name.clone(), source))?;
-    crons.push((name.clone(), schedule.clone(), cron));
+    crons.push((name.clone(), schedule.clone(), parse(name, schedule.cron())?));
   }
   for (name, schedule, cron) in crons {
     let queue = settings.job(schedule.job()).queue().clone();
@@ -26,28 +43,43 @@ async fn fire(
   backend: Arc<dyn Backend>,
   name: String,
   schedule: Schedule,
-  cron: Cron,
+  mut planned: Cron,
   queue: String,
   mut stopped: Stopped,
 ) {
-  while let Ok(next) = cron.find_next_occurrence(&Utc::now(), false) {
-    if stopped.sleep((next - Utc::now()).to_std().unwrap_or_default()).await {
-      return;
+  let mut since = Utc::now();
+  while !stopped.is_stopped() {
+    stopped.see();
+    if let Ok((_, cron)) = cron(&*backend, &name, &schedule).await
+      && cron != planned
+    {
+      planned = cron;
+      since = Utc::now();
     }
-    let _ = backend
-      .fire(&name, next.timestamp(), &queue, schedule.job(), schedule.args().clone())
-      .await;
+    let next = planned.find_next_occurrence(&since, false).ok();
+    let longest = Duration::from_secs(30);
+    let wait = next.map_or(longest, |next| (next - Utc::now()).to_std().unwrap_or_default());
+    if stopped.sleep_or_wake(wait.min(longest)).await
+      && wait <= longest
+      && let Some(next) = next
+    {
+      let _ = backend
+        .fire(&name, next.timestamp(), &queue, schedule.job(), schedule.args().clone())
+        .await;
+      since = Utc::now().max(next);
+    }
   }
 }
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-  use std::time::Duration;
-
   use serde_json::{Value, json};
 
   use super::*;
-  use crate::backend::Sql;
+  use crate::{
+    Client,
+    backend::{Sql, databases},
+  };
 
   async fn backend() -> Arc<Sql> {
     Arc::new(Sql::connect("sqlite::memory:").await.unwrap())
@@ -129,6 +161,28 @@ mod tests {
       tokio::time::sleep(Duration::from_millis(1500)).await;
       let jobs = claimed(&backend, "mailers").await;
       assert!((1..=2).contains(&jobs.len()), "{jobs:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_fires_on_a_cron_another_process_set_within_a_minute() {
+      let url = databases::sqlite();
+      let yearly = settings("0 0 1 1 *");
+      let backend = Arc::new(Sql::connect(&url).await.unwrap());
+      let client = Client::new(backend.clone(), yearly.clone());
+      let other = Stop::new();
+      start(Arc::new(Sql::connect(&url).await.unwrap()), &yearly, &other).unwrap();
+      tokio::time::sleep(Duration::from_millis(200)).await;
+
+      client.set_schedule_cron("digest", "* * * * * *").await.unwrap();
+      tokio::time::sleep(Duration::from_secs(60)).await;
+      assert!(!claimed(&backend, "mailers").await.is_empty());
+
+      start(backend.clone(), &yearly, client.stopping()).unwrap();
+      tokio::time::sleep(Duration::from_millis(1500)).await;
+      claimed(&backend, "mailers").await;
+      tokio::time::sleep(Duration::from_millis(3000)).await;
+      let jobs = claimed(&backend, "mailers").await;
+      assert!((2..=4).contains(&jobs.len()), "{jobs:?}");
     }
 
     #[tokio::test]

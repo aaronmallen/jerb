@@ -2,12 +2,17 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-/// Tells the tasks of one `start` to end, and waits for them.
+/// Wakes the tasks of one `start` to read their schedule again, or tells them to end and waits for them.
 pub(crate) struct Stop(watch::Sender<bool>);
 
 impl Stop {
   pub(crate) fn new() -> Self {
     Self(watch::Sender::new(false))
+  }
+
+  /// Wakes every task in [`Stopped::sleep_or_wake`].
+  pub(crate) fn wake(&self) {
+    self.0.send_modify(|_| ());
   }
 
   /// Tells every task that holds a [`Stopped`] to end, and returns whether they all did within `limit`.
@@ -27,6 +32,21 @@ pub(crate) struct Stopped(watch::Receiver<bool>);
 impl Stopped {
   pub(crate) fn is_stopped(&self) -> bool {
     *self.0.borrow()
+  }
+
+  /// Counts every wake up to now as seen, so [`sleep_or_wake`](Self::sleep_or_wake) ends early only for a later one.
+  pub(crate) fn see(&mut self) {
+    self.0.mark_unchanged();
+  }
+
+  /// Waits for `time`, a wake or the stop, whichever comes first, and returns whether the whole time passed.
+  pub(crate) async fn sleep_or_wake(&mut self, time: Duration) -> bool {
+    let woken = async {
+      if self.0.changed().await.is_err() {
+        std::future::pending::<()>().await;
+      }
+    };
+    tokio::time::timeout(time, woken).await.is_err()
   }
 
   /// Waits for `time` or the stop, whichever comes first, and returns whether the stop came.

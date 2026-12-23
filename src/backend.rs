@@ -115,12 +115,19 @@ pub trait Backend: Send + Sync {
   /// its attempt count and loses its error. Returns [`Error::NotWaiting`] for a running, finished or unknown job.
   async fn run_now(&self, id: i64) -> Result<(), Error>;
 
+  /// The cron expression set for `schedule` in place of the one in the settings, `None` when none is.
+  async fn schedule_cron(&self, schedule: &str) -> Result<Option<String>, Error>;
+
   /// Tells whether `schedule` enqueues on its fires. A schedule never switched off is on.
   async fn schedule_enabled(&self, schedule: &str) -> Result<bool, Error>;
 
   /// Lists the pending jobs pushed for a later time that has not come, soonest first. Leaves out jobs waiting to run
   /// again after a failed run.
   async fn scheduled(&self) -> Result<Vec<Job>, Error>;
+
+  /// Sets the cron expression `schedule` fires on in place of the one in the settings, or clears it with `None`. Leaves
+  /// alone whether `schedule` is on.
+  async fn set_schedule_cron(&self, schedule: &str, cron: Option<&str>) -> Result<(), Error>;
 
   /// Switches `schedule` on or off. An off schedule enqueues nothing, and turning it on again waits for its next fire.
   async fn set_schedule_enabled(&self, schedule: &str, enabled: bool) -> Result<(), Error>;

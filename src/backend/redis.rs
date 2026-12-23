@@ -279,6 +279,10 @@ impl Backend for Redis {
     Err(Error::Unsupported("run_now"))
   }
 
+  async fn schedule_cron(&self, _schedule: &str) -> Result<Option<String>, Error> {
+    Ok(None)
+  }
+
   async fn schedule_enabled(&self, _schedule: &str) -> Result<bool, Error> {
     Ok(true)
   }
@@ -292,6 +296,10 @@ impl Backend for Redis {
         .filter(|job| job.attempt() == 0)
         .collect(),
     )
+  }
+
+  async fn set_schedule_cron(&self, _schedule: &str, _cron: Option<&str>) -> Result<(), Error> {
+    Err(Error::Unsupported("changing the cron of a schedule"))
   }
 
   async fn set_schedule_enabled(&self, _schedule: &str, enabled: bool) -> Result<(), Error> {

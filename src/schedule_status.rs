@@ -1,17 +1,20 @@
-use std::{str::FromStr, time::SystemTime};
+use std::time::SystemTime;
 
 use chrono::Utc;
 use croner::Cron;
 use getset::{CopyGetters, Getters};
 
-use crate::{Error, Schedule, backend::Outcome};
+use crate::{Schedule, backend::Outcome};
 
 /// A schedule from the settings with what the store knows of its fires.
 #[derive(Clone, CopyGetters, Debug, Getters, PartialEq)]
 pub struct ScheduleStatus {
-  /// The cron expression the schedule fires on.
+  /// The cron expression the schedule fires on: the one set at run time, or else the one in the settings.
   #[get = "pub"]
   cron: String,
+  /// The cron expression in the settings.
+  #[get = "pub"]
+  default_cron: String,
   /// Whether the schedule enqueues on its fires.
   #[get_copy = "pub"]
   enabled: bool,
@@ -36,18 +39,19 @@ impl ScheduleStatus {
   pub(crate) fn new(
     name: &str,
     schedule: &Schedule,
+    (expression, cron): (String, Cron),
     enabled: bool,
     last: Option<(SystemTime, Outcome)>,
-  ) -> Result<Self, Error> {
-    let cron = Cron::from_str(schedule.cron()).map_err(|source| Error::Cron(name.to_owned(), source))?;
-    Ok(Self {
-      cron: schedule.cron().clone(),
+  ) -> Self {
+    Self {
+      cron: expression,
+      default_cron: schedule.cron().clone(),
       enabled,
       job: schedule.job().clone(),
       last_fire: last.map(|(at, _)| at),
       last_outcome: last.map(|(_, outcome)| outcome),
       name: name.to_owned(),
       next_fire: cron.find_next_occurrence(&Utc::now(), false).ok().map(SystemTime::from),
-    })
+    }
   }
 }

@@ -433,12 +433,20 @@ mod tests {
       Ok(())
     }
 
+    async fn schedule_cron(&self, _schedule: &str) -> Result<Option<String>, backend::Error> {
+      Ok(None)
+    }
+
     async fn schedule_enabled(&self, _schedule: &str) -> Result<bool, backend::Error> {
       Ok(true)
     }
 
     async fn scheduled(&self) -> Result<Vec<Job>, backend::Error> {
       Ok(Vec::new())
+    }
+
+    async fn set_schedule_cron(&self, _schedule: &str, _cron: Option<&str>) -> Result<(), backend::Error> {
+      Ok(())
     }
 
     async fn set_schedule_enabled(&self, _schedule: &str, _enabled: bool) -> Result<(), backend::Error> {
