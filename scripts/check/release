@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+#MISE description="Check that a tag matches both crates and the changelog, and print its release notes"
+#MISE alias=["c:release"]
+#MISE quiet=true
+#USAGE arg "<tag>" help="The version tag to release, such as 0.1.0"
+
+set -eu
+
+tag="${usage_tag:?}"
+
+for package in jerb-macros jerb; do
+  package_id=$(cargo pkgid --package "$package")
+  version=${package_id##*#}
+  version=${version##*@}
+  if [ "$version" != "$tag" ]; then
+    printf 'Tag %s differs from %s %s\n' "$tag" "$package" "$version" >&2
+    exit 1
+  fi
+done
+
+if ! notes=$(awk -v heading="## [$tag]" '
+  /^## / { if (found) exit; found = index($0, heading) == 1; next }
+  /^\[[^]]*\]:/ { next }
+  found { print; if (NF) filled = 1 }
+  END { if (!filled) exit 1 }
+' CHANGELOG.md); then
+  printf 'CHANGELOG.md has no entry for %s\n' "$tag" >&2
+  exit 1
+fi
+
+printf '%s\n\n' "$notes"
+grep '^\[[^]]*\]:' CHANGELOG.md
