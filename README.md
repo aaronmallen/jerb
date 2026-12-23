@@ -84,6 +84,7 @@ file itself. TOML is one option:
 backend = "sqlite"
 url = "sqlite://jerb.sqlite?mode=rwc"
 concurrency = 5
+keep_finished = 604800
 
 [queues]
 default = 1
@@ -112,6 +113,13 @@ By default, Jerb runs five shared workers on the `default` queue. Each job allow
 25 retries, has a 1,800-second timeout and has uniqueness turned off. With
 `unique = true`, normal enqueue calls reuse an existing pending job with the same
 name and arguments.
+
+`keep_finished` deletes each finished job that many seconds after it ends. Without it,
+Jerb keeps them all. Two things to know:
+
+- Jerb keeps the newest job of each schedule, so its last fire and outcome still show.
+- The hourly stats count the jobs in the store. A value under `86400` makes the older of
+  the 24 hours show too few finished jobs.
 
 ## Backends
 

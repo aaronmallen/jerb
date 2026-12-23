@@ -69,6 +69,10 @@ pub trait Backend: Send + Sync {
   /// Lists the paused queues, sorted by name.
   async fn paused(&self) -> Result<Vec<String>, Error>;
 
+  /// Deletes up to `limit` finished jobs that ended before `before`, the first to end first, and returns how many it
+  /// deleted. Keeps the newest job of each schedule, which [`last_run`](Self::last_run) reads.
+  async fn prune(&self, before: SystemTime, limit: u64) -> Result<u64, Error>;
+
   /// Stores a new pending job on `queue` and returns its id.
   async fn push(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error>;
 

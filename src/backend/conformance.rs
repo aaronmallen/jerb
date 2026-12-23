@@ -316,6 +316,29 @@ macro_rules! conformance {
       }
     }
 
+    mod prune {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_leaves_the_jobs_that_have_not_finished() {
+        let backend = $backend;
+        let dead = backend.push("default", "send_email", json!(null)).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.fail(dead, "boom", "trace").await.unwrap();
+        let running = backend.push("default", "send_email", json!(null)).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        let queued = backend.push("default", "send_email", json!(null)).await.unwrap();
+
+        assert_eq!(backend.prune(SystemTime::now() + Duration::from_secs(60), 100).await.unwrap(), 0);
+
+        for id in [dead, running, queued] {
+          assert!(backend.find(id).await.unwrap().is_some());
+        }
+      }
+    }
+
     mod push {
       use pretty_assertions::assert_ne;
 

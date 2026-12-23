@@ -60,6 +60,9 @@ fn spawn<S: Any + Send + Sync>(
 ) -> Result<Client, Error> {
   let client = Client::new(backend.clone(), settings.clone());
   scheduler::start(backend.clone(), &settings, client.stopping())?;
+  if let Some(keep) = settings.keep_finished() {
+    tokio::spawn(prune(backend.clone(), keep, client.stopping().watch()));
+  }
   let router = Arc::new(router);
   let shared = Arc::new(settings.clone());
   let spawn = |weights: HashMap<String, u32>, count: usize| {
@@ -140,6 +143,19 @@ async fn connect(settings: &Settings) -> Result<Arc<dyn Backend>, Error> {
     BackendType::Sqlite => Ok(Arc::new(Sql::connect(settings.url()).await?)),
     #[cfg(not(all(feature = "mysql", feature = "postgres", feature = "redis", feature = "sqlite")))]
     other => Err(Error::Unsupported(other)),
+  }
+}
+
+async fn prune(backend: Arc<dyn Backend>, keep: Duration, mut stopped: Stopped) {
+  let limit = 1000;
+  while !stopped.is_stopped() {
+    let before = SystemTime::now().checked_sub(keep).unwrap_or(SystemTime::UNIX_EPOCH);
+    match backend.prune(before, limit).await {
+      Ok(deleted) if deleted == limit => continue,
+      Ok(_) => {}
+      Err(error) => tracing::error!(%error, "could not delete old finished jobs"),
+    }
+    stopped.sleep(Duration::from_secs(60)).await;
   }
 }
 
@@ -327,6 +343,10 @@ mod tests {
 
     async fn paused(&self) -> Result<Vec<String>, backend::Error> {
       Ok(Vec::new())
+    }
+
+    async fn prune(&self, _before: SystemTime, _limit: u64) -> Result<u64, backend::Error> {
+      Ok(0)
     }
 
     async fn push(&self, _queue: &str, _name: &str, _args: Value) -> Result<i64, backend::Error> {

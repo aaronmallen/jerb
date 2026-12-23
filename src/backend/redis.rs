@@ -198,6 +198,10 @@ impl Backend for Redis {
     Err(Error::Unsupported("paused"))
   }
 
+  async fn prune(&self, _before: SystemTime, _limit: u64) -> Result<u64, Error> {
+    Ok(0)
+  }
+
   async fn push(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
     self.store(queue, name, &args, None, false, None).await
   }

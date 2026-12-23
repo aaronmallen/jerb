@@ -177,6 +177,40 @@ impl Backend for Sql {
     )
   }
 
+  async fn prune(&self, before: SystemTime, limit: u64) -> Result<u64, Error> {
+    let expired = Condition::all()
+      .add(Column::Status.eq(Status::Finished))
+      .add(Column::FinishedAt.lt(millis(before)));
+    let ids: Vec<i64> = Entity::find()
+      .select_only()
+      .column(Column::Id)
+      .filter(expired.clone())
+      .filter(
+        Column::Id.not_in_subquery(
+          Entity::find()
+            .select_only()
+            .column_as(Column::Id.max(), "id")
+            .filter(Column::Schedule.is_not_null())
+            .group_by(Column::Schedule)
+            .into_query(),
+        ),
+      )
+      .order_by_asc(Column::FinishedAt)
+      .limit(limit)
+      .into_tuple()
+      .all(&self.db)
+      .await?;
+    if ids.is_empty() {
+      return Ok(0);
+    }
+    let deleted = Entity::delete_many()
+      .filter(Column::Id.is_in(ids))
+      .filter(expired)
+      .exec(&self.db)
+      .await?;
+    Ok(deleted.rows_affected)
+  }
+
   async fn push(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
     insert(&self.db, queue, name, args, None).await
   }
@@ -886,6 +920,112 @@ mod tests {
             .unwrap()
             .is_some()
         );
+      }
+    }
+
+    mod prune {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      databases::on_each_database!(
+        it_deletes_only_finished_jobs_from_before_the_time,
+        it_keeps_the_last_run_of_each_schedule,
+        it_runs_in_two_processes_at_once,
+        it_stops_at_the_limit,
+      );
+
+      async fn finish(backend: &Sql, id: i64) {
+        assert_eq!(backend.claim(&["default"]).await.unwrap().map(|job| job.id()), Some(id));
+        backend.finish(id).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+
+      async fn finished(backend: &Sql) -> i64 {
+        let id = backend.push("default", "a", Value::Null).await.unwrap();
+        finish(backend, id).await;
+        id
+      }
+
+      async fn it_deletes_only_finished_jobs_from_before_the_time(url: String) {
+        let backend = Sql::connect(&url).await.unwrap();
+        let later = SystemTime::now() + Duration::from_secs(600);
+        let old = finished(&backend).await;
+        let dead = backend.push("default", "a", Value::Null).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.fail(dead, "boom", "trace").await.unwrap();
+        let retrying = backend.push("default", "a", Value::Null).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        backend.retry(retrying, "boom", "trace", later).await.unwrap();
+        let running = backend.push("default", "a", Value::Null).await.unwrap();
+        backend.claim(&["default"]).await.unwrap();
+        let queued = backend.push("default", "a", Value::Null).await.unwrap();
+        let scheduled = backend.push_at("default", "a", Value::Null, later).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let before = SystemTime::now();
+        let new = backend.push("other", "a", Value::Null).await.unwrap();
+        backend.claim(&["other"]).await.unwrap();
+        backend.finish(new).await.unwrap();
+
+        assert_eq!(backend.prune(before, 100).await.unwrap(), 1);
+
+        assert_eq!(backend.find(old).await.unwrap(), None);
+        for id in [dead, retrying, running, queued, scheduled, new] {
+          assert!(backend.find(id).await.unwrap().is_some(), "{id}");
+        }
+      }
+
+      async fn it_keeps_the_last_run_of_each_schedule(url: String) {
+        let backend = Sql::connect(&url).await.unwrap();
+        let mut fired = Vec::new();
+        for at in [10, 11] {
+          let id = backend
+            .fire("digest", at, "default", "a", Value::Null)
+            .await
+            .unwrap()
+            .unwrap();
+          finish(&backend, id).await;
+          fired.push(id);
+        }
+        let last = backend.last_run("digest").await.unwrap();
+
+        assert_eq!(backend.prune(SystemTime::now(), 100).await.unwrap(), 1);
+
+        assert_eq!(backend.find(fired[0]).await.unwrap(), None);
+        assert_eq!(backend.last_run("digest").await.unwrap(), last);
+        assert_eq!(last.map(|(_, outcome)| outcome), Some(Outcome::Ok));
+      }
+
+      async fn it_runs_in_two_processes_at_once(url: String) {
+        let first = Sql::connect(&url).await.unwrap();
+        let second = Sql::connect(&url).await.unwrap();
+        for _ in 0..20 {
+          finished(&first).await;
+        }
+        let before = SystemTime::now();
+
+        let (one, two) = tokio::join!(first.prune(before, 100), second.prune(before, 100));
+
+        assert_eq!(one.unwrap() + two.unwrap(), 20);
+        assert_eq!(first.completed(100).await.unwrap(), Vec::new());
+      }
+
+      async fn it_stops_at_the_limit(url: String) {
+        let backend = Sql::connect(&url).await.unwrap();
+        finished(&backend).await;
+        finished(&backend).await;
+        let newest = finished(&backend).await;
+
+        assert_eq!(backend.prune(SystemTime::now(), 2).await.unwrap(), 2);
+
+        let left: Vec<_> = backend
+          .completed(10)
+          .await
+          .unwrap()
+          .iter()
+          .map(|job| job.id())
+          .collect();
+        assert_eq!(left, vec![newest]);
       }
     }
 

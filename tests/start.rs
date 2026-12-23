@@ -166,6 +166,47 @@ mod start_on {
   }
 }
 
+mod keep_finished {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  databases::on_each_database!(it_deletes_finished_jobs_past_the_limit_only_when_set);
+
+  async fn it_deletes_finished_jobs_past_the_limit_only_when_set(url: String) {
+    let backend = url.split_once(':').unwrap().0.to_owned();
+    let start = async |extra: &str| {
+      let settings = toml::from_str(&format!("backend = \"{backend}\"\nurl = \"{url}\"\n{extra}")).unwrap();
+      jerb::start(settings, Router::new().with_state(Seen::default()))
+        .await
+        .unwrap()
+    };
+    let completed = async |client: &jerb::Client| client.completed(10).await.unwrap().len();
+    let keeping = start("").await;
+    greet::enqueue(&keeping, "ada".into()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+      while completed(&keeping).await == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .unwrap();
+
+    let hour = start("keep_finished = 3600").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(completed(&hour).await, 1);
+
+    let second = start("keep_finished = 1").await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+      while completed(&second).await > 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .unwrap();
+  }
+}
+
 mod start {
   use pretty_assertions::assert_eq;
 

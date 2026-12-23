@@ -9,6 +9,8 @@ This file records each notable change to Jerb. It follows
 
 - `Client::in_transaction` enqueues a job inside a SeaORM transaction the app holds, now, at a time or after a delay.
   The job and the app's data are saved together or not at all. Redis has no such call.
+- The `keep_finished` setting deletes finished jobs older than a number of seconds. Without it, Jerb keeps them all.
+  A migration adds two indexes to `jerb_jobs`.
 - `Job::state` tells whether a job is queued, scheduled, running, retrying, finished or dead, on every read.
 - `Client::find` works on Redis. It returns `None` for a finished job, which Redis does not keep.
 - `Client::stop` stops the workers and schedules of this process and waits up to a time limit for the jobs that run.

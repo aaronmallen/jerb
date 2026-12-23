@@ -2,7 +2,7 @@ mod backend_type;
 mod job_settings;
 mod schedule;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 pub use backend_type::BackendType;
 use getset::{CopyGetters, Getters};
@@ -52,6 +52,8 @@ pub struct Settings {
   #[get = "pub(crate)"]
   #[serde(default)]
   jobs: HashMap<String, JobSettings>,
+  #[serde(default)]
+  keep_finished: Option<u64>,
   /// Each queue workers pull from, with its weight: workers pull from each queue in proportion to it. Defaults to the
   /// `default` queue at weight 1.
   #[get = "pub"]
@@ -75,6 +77,17 @@ impl Settings {
   /// The options the job named `name` runs with, or [`JobSettings::default`] when the config file has no entry for it.
   pub fn job(&self, name: &str) -> JobSettings {
     self.jobs.get(name).cloned().unwrap_or_default()
+  }
+
+  /// How long a finished job stays in the store, set in the config file in seconds. Jerb deletes older ones by itself.
+  /// Defaults to `None`, which keeps them all.
+  ///
+  /// Jerb keeps the newest job of each schedule past this time, so the last fire of the schedule and its outcome still
+  /// read right. A time under 24 hours makes the hourly counts of [`Stats`](crate::backend::Stats) too low for the hours
+  /// before it, since they count the finished jobs still in the store. Redis drops a job when it finishes, whatever
+  /// this says.
+  pub fn keep_finished(&self) -> Option<Duration> {
+    self.keep_finished.map(Duration::from_secs)
   }
 }
 
@@ -101,6 +114,7 @@ mod tests {
       backend = "postgres"
       url = "postgres://localhost/jerb"
       concurrency = 20
+      keep_finished = 3600
 
       [queues]
       critical = 5
@@ -140,6 +154,12 @@ mod tests {
       }
 
       #[test]
+      fn it_reads_how_long_to_keep_finished_jobs() {
+        assert_eq!(settings(FULL).keep_finished(), Some(Duration::from_secs(3600)));
+        assert_eq!(settings("backend = \"sqlite\"\nurl = \"\"").keep_finished(), None);
+      }
+
+      #[test]
       fn it_reads_the_queues_and_their_weights() {
         assert_eq!(
           settings(FULL).queues(),
@@ -170,8 +190,6 @@ mod tests {
     }
 
     mod job {
-      use std::time::Duration;
-
       use pretty_assertions::assert_eq;
 
       use super::*;
