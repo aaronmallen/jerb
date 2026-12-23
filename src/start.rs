@@ -17,7 +17,7 @@ use crate::backend::Redis;
 use crate::backend::Sql;
 use crate::{
   BackendType, Client, Error, JobSettings, Next, Router, Run, Schedule, Settings,
-  backend::{Backend, Job},
+  backend::{self, Backend, Job},
   busy::Busy,
   queues::Queues,
   scheduler,
@@ -139,17 +139,35 @@ async fn run<S: Any + Send + Sync>(backend: &dyn Backend, router: &Router<S>, op
     }
     None => Err(format!("no fn defines job {}", job.name()).into()),
   };
-  let backtrace = || Backtrace::force_capture().to_string();
-  let _ = match result {
-    Ok(()) => backend.finish(job.id()).await,
-    Err(error) if job.attempt() < options.retries() => {
-      let backoff = Duration::from_secs(u64::from(job.attempt()).pow(4) + 15);
-      backend
-        .retry(job.id(), &error.to_string(), &backtrace(), SystemTime::now() + backoff)
-        .await
+  let id = job.id();
+  let saved = match result {
+    Ok(()) => save(|| backend.finish(id)).await,
+    Err(error) => {
+      let (error, backtrace) = (error.to_string(), Backtrace::force_capture().to_string());
+      if job.attempt() < options.retries() {
+        let at = SystemTime::now() + Duration::from_secs(u64::from(job.attempt()).pow(4) + 15);
+        save(|| backend.retry(id, &error, &backtrace, at)).await
+      } else {
+        save(|| backend.fail(id, &error, &backtrace)).await
+      }
     }
-    Err(error) => backend.fail(job.id(), &error.to_string(), &backtrace()).await,
   };
+  if let Err(error) = saved {
+    tracing::error!(id, job = %job.name(), %error, "could not save the result of a job");
+  }
+}
+
+async fn save<F: Future<Output = Result<(), backend::Error>>>(write: impl Fn() -> F) -> Result<(), backend::Error> {
+  let mut wait = Duration::from_millis(100);
+  loop {
+    match write().await {
+      Err(error) if !matches!(error, backend::Error::NotRunning(_)) && wait < Duration::from_secs(5) => {
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+      }
+      saved => return saved,
+    }
+  }
 }
 
 async fn work<S: Any + Send + Sync>(
@@ -174,13 +192,20 @@ async fn work<S: Any + Send + Sync>(
 
 #[cfg(test)]
 mod tests {
-  use std::{error::Error, sync::Mutex};
+  use std::{
+    error::Error,
+    io::Read,
+    sync::{
+      Mutex,
+      atomic::{AtomicU32, Ordering},
+    },
+  };
 
   use async_trait::async_trait;
   use serde_json::{Value, json};
 
   use super::*;
-  use crate::{Attempt, Json, backend};
+  use crate::{Attempt, Json};
 
   struct Note(Arc<Mutex<Vec<String>>>);
 
@@ -204,7 +229,13 @@ mod tests {
   }
 
   #[derive(Default)]
-  struct Spy(Mutex<Vec<String>>);
+  struct Spy(Mutex<Vec<String>>, AtomicU32);
+
+  impl Spy {
+    fn failing(times: u32) -> Self {
+      Self(Mutex::default(), AtomicU32::new(times))
+    }
+  }
 
   #[async_trait]
   impl Backend for Spy {
@@ -230,6 +261,12 @@ mod tests {
     }
 
     async fn finish(&self, id: i64) -> Result<(), backend::Error> {
+      let left = self.1.load(Ordering::Relaxed);
+      if left > 0 {
+        self.1.store(left - 1, Ordering::Relaxed);
+        self.0.lock().unwrap().push(format!("cannot finish {id}"));
+        return Err(backend::Error::Unsupported("finish"));
+      }
       self.0.lock().unwrap().push(format!("finish {id}"));
       Ok(())
     }
@@ -371,6 +408,39 @@ mod tests {
       run(&backend, &Router::new(), &options, job).await;
 
       backend.0.into_inner().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_reports_a_result_it_cannot_save() {
+      let (mut events, writer) = std::io::pipe().unwrap();
+      let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Mutex::new(writer))
+        .finish();
+      let guard = tracing::subscriber::set_default(subscriber);
+      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+
+      run(&Spy::failing(u32::MAX), &Router::new(), &JobSettings::default(), job).await;
+      drop(guard);
+
+      let mut reported = String::new();
+      events.read_to_string(&mut reported).unwrap();
+      assert!(
+        reported.contains(
+          "ERROR jerb::start: could not save the result of a job id=7 job=check_name error=the backend does not support finish"
+        ),
+        "{reported}"
+      );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_saves_a_result_again_when_the_store_fails_once() {
+      let backend = Spy::failing(1);
+      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+
+      run(&backend, &Router::new(), &JobSettings::default(), job).await;
+
+      assert_eq!(*backend.0.lock().unwrap(), vec!["cannot finish 7", "finish 7"]);
     }
 
     #[tokio::test]

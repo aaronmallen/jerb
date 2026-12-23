@@ -43,6 +43,8 @@
 //! state to the router with [`Router::with_state`] and wrap every run in a [`Middleware`] with
 //! [`Router::with_middleware`].
 //!
+//! Jerb reports a result it could not save as a `tracing` event.
+//!
 //! # Features
 //!
 //! Each store sits behind a Cargo feature, and `sqlite` is the default.

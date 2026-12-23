@@ -153,6 +153,9 @@ status, with controls for managing jobs and schedules.
 let app = axum::Router::new().nest("/jerb", client.dashboard());
 ```
 
+Jerb reports a job result it cannot save as a [tracing] event. Install a subscriber to see
+these events.
+
 ## Development
 
 The repository uses [mise] for its tools and checks:
@@ -182,3 +185,4 @@ https://img.shields.io/discord/1441938388780585062?style=for-the-badge&logo=disc
 [MIT license]: LICENSE
 [sponsor-badge]: https://img.shields.io/github/sponsors/aaronmallen?style=for-the-badge
 [sponsor-link]: https://github.com/sponsors/aaronmallen
+[tracing]: https://docs.rs/tracing

@@ -7,6 +7,9 @@ This file records each notable change to Jerb. It follows
 
 ### Fixed
 
+- A worker that cannot save the result of a job tries again for about 6 seconds, then reports it as a `tracing` event.
+  Before, it dropped the error, and the job ran again after its timeout.
+
 - A job or middleware that panics no longer ends its worker. The panic counts as a failed run, with its message as the
   error, so the job retries or goes to the dead set.
 
