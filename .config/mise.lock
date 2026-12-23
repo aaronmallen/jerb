@@ -2,6 +2,11 @@
 
 lockfile_version = 3
 
+[[tools."cargo:cargo-sort"]]
+version = "2.1.4"
+backend = "cargo:cargo-sort"
+specifiers = ["latest"]
+
 [[tools.editorconfig-checker]]
 version = "4.0.2"
 backend = "github:editorconfig-checker/editorconfig-checker"
@@ -48,35 +53,6 @@ checksum = "sha256:857f8f74dfc259d73dac93573e37cf3ce01150787d7b139bf839549cc6b5b
 url = "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v4.0.2/editorconfig-checker-windows-amd64.zip"
 url_api = "https://api.github.com/repos/editorconfig-checker/editorconfig-checker/releases/assets/574675794"
 provenance = "github-attestations"
-
-[[tools."github:DevinR528/cargo-sort"]]
-version = "2.1.4"
-backend = "github:DevinR528/cargo-sort"
-specifiers = ["latest"]
-
-[tools."github:DevinR528/cargo-sort"."platforms.linux-x64"]
-checksum = "sha256:c35c3df1f2e512890ee2ffd6151aa265fbfe06accbea0d9226e0bb14d821845b"
-checksum_source = "mise-versions"
-url = "https://github.com/DevinR528/cargo-sort/releases/download/v2.1.4/cargo-sort-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/DevinR528/cargo-sort/releases/assets/669952407"
-
-[tools."github:DevinR528/cargo-sort"."platforms.linux-x64-musl"]
-checksum = "sha256:c35c3df1f2e512890ee2ffd6151aa265fbfe06accbea0d9226e0bb14d821845b"
-checksum_source = "mise-versions"
-url = "https://github.com/DevinR528/cargo-sort/releases/download/v2.1.4/cargo-sort-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/DevinR528/cargo-sort/releases/assets/669952407"
-
-[tools."github:DevinR528/cargo-sort"."platforms.macos-arm64"]
-checksum = "sha256:8969e3ed1d66d4862beb277b2b827ee8eac624a1e41d025e53e790fa0ed23839"
-checksum_source = "mise-versions"
-url = "https://github.com/DevinR528/cargo-sort/releases/download/v2.1.4/cargo-sort-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/DevinR528/cargo-sort/releases/assets/669952521"
-
-[tools."github:DevinR528/cargo-sort"."platforms.windows-x64"]
-checksum = "sha256:0c9fcce93c8436b01a486bb699d483b597f345cf6609df7d6a7309a94ba28111"
-checksum_source = "mise-versions"
-url = "https://github.com/DevinR528/cargo-sort/releases/download/v2.1.4/cargo-sort-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/DevinR528/cargo-sort/releases/assets/669953781"
 
 [[tools."github:nextest-rs/nextest"]]
 version = "0.9.151"

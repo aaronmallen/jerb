@@ -23,8 +23,8 @@ description = "Run all tests"
 depends = ["test:**"]
 
 [tools]
+"cargo:cargo-sort" = "latest"
 editorconfig-checker = "latest"
-"github:DevinR528/cargo-sort" = "latest"
 "github:nextest-rs/nextest" = { version = "latest", version_prefix = "cargo-nextest-" }
 "github:taiki-e/cargo-llvm-cov" = "latest"
 markdownlint-cli2 = "latest"
