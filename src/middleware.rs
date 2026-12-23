@@ -6,8 +6,9 @@ use crate::{Run, handler::HandlerFuture};
 
 /// Code that wraps each job run, added with [`Router::with_middleware`](crate::Router::with_middleware).
 ///
-/// Code before `next.run().await` runs before the job, and code after it sees the job's result. The first middleware
-/// added runs outermost.
+/// Code before `next.run().await` runs before the job, and code after it sees the job's result. A job that
+/// panics gives an error that holds the panic message, and a middleware that panics fails the run in the same way. The
+/// first middleware added runs outermost.
 #[async_trait]
 pub trait Middleware: Send + Sync + 'static {
   /// Wraps the run of the job named `name`, whose id is `run.id()`.

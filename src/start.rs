@@ -2,7 +2,12 @@ use std::{
   any::{Any, TypeId},
   backtrace::Backtrace,
   collections::HashMap,
+  error::Error as StdError,
+  future::poll_fn,
+  panic::{AssertUnwindSafe, catch_unwind},
+  pin::pin,
   sync::Arc,
+  task::Poll,
   time::{Duration, SystemTime},
 };
 
@@ -14,7 +19,6 @@ use crate::{
   BackendType, Client, Error, JobSettings, Next, Router, Run, Schedule, Settings,
   backend::{Backend, Job},
   busy::Busy,
-  handler::HandlerFuture,
   queues::Queues,
   scheduler,
 };
@@ -82,6 +86,23 @@ fn check<S: Any>(settings: &Settings, router: &Router<S>) -> Result<(), Error> {
   }
 }
 
+async fn catch(
+  job: impl Future<Output = Result<(), Box<dyn StdError + Send + Sync>>>,
+) -> Result<(), Box<dyn StdError + Send + Sync>> {
+  let mut job = pin!(job);
+  poll_fn(|context| {
+    catch_unwind(AssertUnwindSafe(|| job.as_mut().poll(context))).unwrap_or_else(|panic| {
+      let message = panic
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "the job panicked".into());
+      Poll::Ready(Err(message.into()))
+    })
+  })
+  .await
+}
+
 async fn connect(settings: &Settings) -> Result<Arc<dyn Backend>, Error> {
   match settings.backend() {
     #[cfg(feature = "mysql")]
@@ -104,14 +125,17 @@ async fn run<S: Any + Send + Sync>(backend: &dyn Backend, router: &Router<S>, op
         .with_args(job.args().clone())
         .with_attempt(job.attempt())
         .with_id(job.id().to_string());
-      let call = route.call(run.clone(), router.state());
       let timeout = options.timeout();
-      let job: HandlerFuture = Box::pin(async move {
-        tokio::time::timeout(timeout, call)
-          .await
-          .unwrap_or_else(|elapsed| Err(elapsed.into()))
-      });
-      Next::new(router.middleware(), route.name(), &run, job).run().await
+      catch(async {
+        let call = route.call(run.clone(), router.state());
+        let job = Box::pin(async move {
+          tokio::time::timeout(timeout, catch(call))
+            .await
+            .unwrap_or_else(|elapsed| Err(elapsed.into()))
+        });
+        Next::new(router.middleware(), route.name(), &run, job).run().await
+      })
+      .await
     }
     None => Err(format!("no fn defines job {}", job.name()).into()),
   };
@@ -167,6 +191,15 @@ mod tests {
       let result = next.run().await;
       self.0.lock().unwrap().push(format!("after {result:?}"));
       result
+    }
+  }
+
+  struct Panic;
+
+  #[async_trait]
+  impl crate::Middleware for Panic {
+    async fn call(&self, _name: &str, _run: &Run, _next: Next<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+      panic!("no middleware")
     }
   }
 
@@ -314,6 +347,11 @@ mod tests {
   }
 
   #[crate::job]
+  async fn panic_with(Json(message): Json<String>) -> Result<(), Box<dyn Error + Send + Sync>> {
+    panic!("{message}")
+  }
+
+  #[crate::job]
   async fn pass_on_retry(Attempt(attempt): Attempt) -> Result<(), Box<dyn Error + Send + Sync>> {
     if attempt == 0 { Err("first try".into()) } else { Ok(()) }
   }
@@ -383,11 +421,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_moves_a_job_that_panics_out_of_retries_to_the_dead_set() {
+      let job = Job::new(7, "default".into(), "panic_with".into(), json!("boom")).with_attempt(2);
+      let options = toml::from_str("retries = 2").unwrap();
+
+      assert_eq!(ran_with(job, options).await, vec!["fail 7: boom"]);
+    }
+
+    #[tokio::test]
     async fn it_retries_a_job_no_fn_defines() {
       assert_eq!(
         ran("missing", json!(null)).await,
         vec!["retry 7 in 15s: no fn defines job missing"]
       );
+    }
+
+    #[tokio::test]
+    async fn it_retries_a_job_that_panics() {
+      assert_eq!(ran("panic_with", json!("boom")).await, vec!["retry 7 in 15s: boom"]);
     }
 
     #[tokio::test]
@@ -403,6 +454,31 @@ mod tests {
       assert_eq!(
         ran_with(job, options).await,
         vec!["retry 7 in 15s: deadline has elapsed"]
+      );
+    }
+
+    #[tokio::test]
+    async fn it_retries_a_job_whose_middleware_panics() {
+      let backend = Spy::default();
+      let router = Router::new().with_middleware(Panic);
+      let job = Job::new(7, "default".into(), "check_name".into(), json!("ada"));
+
+      run(&backend, &router, &JobSettings::default(), job).await;
+
+      assert_eq!(*backend.0.lock().unwrap(), vec!["retry 7 in 15s: no middleware"]);
+    }
+
+    #[tokio::test]
+    async fn it_shows_the_middleware_a_panic_as_the_job_error() {
+      let notes = Arc::default();
+      let router = Router::new().with_middleware(Note(Arc::clone(&notes)));
+      let job = Job::new(7, "default".into(), "panic_with".into(), json!("boom"));
+
+      run(&Spy::default(), &router, &JobSettings::default(), job).await;
+
+      assert_eq!(
+        *notes.lock().unwrap(),
+        vec!["before panic_with 7", "after Err(\"boom\")"]
       );
     }
 

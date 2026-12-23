@@ -15,6 +15,11 @@ async fn greet(State(seen): State<Seen>, Json(name): Json<String>) -> Result<(),
 }
 
 #[jerb::job]
+async fn explode() -> Result<(), Box<dyn Error + Send + Sync>> {
+  panic!("boom")
+}
+
+#[jerb::job]
 async fn slow(State(seen): State<Seen>) -> Result<(), Box<dyn Error + Send + Sync>> {
   seen.lock().unwrap().push("start".into());
   tokio::time::sleep(Duration::from_millis(200)).await;
@@ -93,6 +98,33 @@ mod start {
     .unwrap();
 
     assert_eq!(*seen.lock().unwrap(), vec!["ada".to_string()]);
+  }
+
+  #[tokio::test]
+  async fn it_keeps_a_worker_running_after_its_job_panics() {
+    let seen = Seen::default();
+    let client = jerb::start(
+      settings("concurrency = 1\n[jobs.explode]\nretries = 0"),
+      Router::new().with_state(seen.clone()),
+    )
+    .await
+    .unwrap();
+
+    explode::enqueue(&client, ()).await.unwrap();
+    greet::enqueue(&client, "ada".into()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+      while seen.lock().unwrap().is_empty() || *client.workers()[0].busy() > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .unwrap();
+
+    let dead = client.dead().await.unwrap();
+    assert_eq!(
+      dead.iter().map(|job| job.error().as_deref()).collect::<Vec<_>>(),
+      vec![Some("boom")]
+    );
   }
 
   #[tokio::test]

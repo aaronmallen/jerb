@@ -5,6 +5,11 @@ This file records each notable change to Jerb. It follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A job or middleware that panics no longer ends its worker. The panic counts as a failed run, with its message as the
+  error, so the job retries or goes to the dead set.
+
 ## [0.1.0] - 2026-11-05
 
 The first release, of `jerb` and `jerb-macros`.
