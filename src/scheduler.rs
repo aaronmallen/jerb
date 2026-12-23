@@ -3,9 +3,13 @@ use std::{str::FromStr, sync::Arc};
 use chrono::Utc;
 use croner::Cron;
 
-use crate::{Error, Schedule, Settings, backend::Backend};
+use crate::{
+  Error, Schedule, Settings,
+  backend::Backend,
+  stop::{Stop, Stopped},
+};
 
-pub(crate) fn start(backend: Arc<dyn Backend>, settings: &Settings) -> Result<(), Error> {
+pub(crate) fn start(backend: Arc<dyn Backend>, settings: &Settings, stop: &Stop) -> Result<(), Error> {
   let mut crons = Vec::new();
   for (name, schedule) in settings.schedules() {
     let cron = Cron::from_str(schedule.cron()).map_err(|source| Error::Cron(name.clone(), source))?;
@@ -13,14 +17,23 @@ pub(crate) fn start(backend: Arc<dyn Backend>, settings: &Settings) -> Result<()
   }
   for (name, schedule, cron) in crons {
     let queue = settings.job(schedule.job()).queue().clone();
-    tokio::spawn(fire(backend.clone(), name, schedule, cron, queue));
+    tokio::spawn(fire(backend.clone(), name, schedule, cron, queue, stop.watch()));
   }
   Ok(())
 }
 
-async fn fire(backend: Arc<dyn Backend>, name: String, schedule: Schedule, cron: Cron, queue: String) {
+async fn fire(
+  backend: Arc<dyn Backend>,
+  name: String,
+  schedule: Schedule,
+  cron: Cron,
+  queue: String,
+  mut stopped: Stopped,
+) {
   while let Ok(next) = cron.find_next_occurrence(&Utc::now(), false) {
-    tokio::time::sleep((next - Utc::now()).to_std().unwrap_or_default()).await;
+    if stopped.sleep((next - Utc::now()).to_std().unwrap_or_default()).await {
+      return;
+    }
     let _ = backend
       .fire(&name, next.timestamp(), &queue, schedule.job(), schedule.args().clone())
       .await;
@@ -74,7 +87,7 @@ mod tests {
     #[tokio::test]
     async fn it_enqueues_the_job_with_its_args_on_each_fire() {
       let backend = backend().await;
-      start(backend.clone(), &settings("* * * * * *")).unwrap();
+      start(backend.clone(), &settings("* * * * * *"), &Stop::new()).unwrap();
 
       tokio::time::sleep(Duration::from_millis(2500)).await;
 
@@ -87,7 +100,7 @@ mod tests {
     async fn it_enqueues_each_fire_once_with_several_processes_running() {
       let backend = backend().await;
       for _ in 0..3 {
-        start(backend.clone(), &settings("* * * * * *")).unwrap();
+        start(backend.clone(), &settings("* * * * * *"), &Stop::new()).unwrap();
       }
 
       tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -98,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_errors_when_a_cron_expression_does_not_parse() {
-      let error = start(backend().await, &settings("not a cron")).unwrap_err();
+      let error = start(backend().await, &settings("not a cron"), &Stop::new()).unwrap_err();
 
       assert!(matches!(error, Error::Cron(name, _) if name == "digest"));
     }
@@ -107,7 +120,7 @@ mod tests {
     async fn it_enqueues_nothing_while_the_schedule_is_off_and_resumes_when_on() {
       let backend = backend().await;
       backend.set_schedule_enabled("digest", false).await.unwrap();
-      start(backend.clone(), &settings("* * * * * *")).unwrap();
+      start(backend.clone(), &settings("* * * * * *"), &Stop::new()).unwrap();
 
       tokio::time::sleep(Duration::from_millis(1500)).await;
       assert_eq!(claimed(&backend, "mailers").await, Vec::new());
@@ -126,7 +139,7 @@ mod tests {
         .fire("digest", hour_ago, "old", "send_email", Value::Null)
         .await
         .unwrap();
-      start(backend.clone(), &settings("* * * * * *")).unwrap();
+      start(backend.clone(), &settings("* * * * * *"), &Stop::new()).unwrap();
 
       tokio::time::sleep(Duration::from_millis(1500)).await;
 

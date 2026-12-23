@@ -1,6 +1,9 @@
 use std::{cmp::Reverse, collections::HashMap};
 
-use crate::backend::{Backend, Error, Job};
+use crate::{
+  backend::{Backend, Error, Job},
+  stop::Stopped,
+};
 
 pub(crate) struct Queues(Vec<Queue>);
 
@@ -18,8 +21,11 @@ impl Queues {
     Self(queues)
   }
 
-  pub(crate) async fn claim(&mut self, backend: &dyn Backend) -> Result<Option<Job>, Error> {
+  pub(crate) async fn claim(&mut self, backend: &dyn Backend, stopped: &Stopped) -> Result<Option<Job>, Error> {
     for index in order(&mut self.0) {
+      if stopped.is_stopped() {
+        break;
+      }
       if let Some(job) = backend.claim(&[self.0[index].name.as_str()]).await? {
         return Ok(Some(job));
       }
@@ -52,7 +58,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
-  use crate::backend::Sql;
+  use crate::{backend::Sql, stop::Stop};
 
   async fn backend(pushed: &[(&str, usize)]) -> Sql {
     let backend = Sql::connect("sqlite::memory:").await.unwrap();
@@ -81,9 +87,10 @@ mod tests {
         let backend = backend(&[("critical", 100), ("default", 100), ("low", 100)]).await;
         let mut queues = queues(&[("critical", 5), ("default", 3), ("low", 1)]);
         let mut claimed: HashMap<String, usize> = HashMap::new();
+        let stop = Stop::new();
 
         for _ in 0..90 {
-          let job = queues.claim(&backend).await.unwrap().unwrap();
+          let job = queues.claim(&backend, &stop.watch()).await.unwrap().unwrap();
           *claimed.entry(job.queue().clone()).or_default() += 1;
         }
 
@@ -98,7 +105,7 @@ mod tests {
         let backend = backend(&[("default", 1)]).await;
         let mut queues = queues(&[("critical", 5), ("default", 1)]);
 
-        let job = queues.claim(&backend).await.unwrap().unwrap();
+        let job = queues.claim(&backend, &Stop::new().watch()).await.unwrap().unwrap();
 
         assert_eq!(job.queue(), "default");
       }
@@ -108,7 +115,18 @@ mod tests {
         let backend = backend(&[]).await;
         let mut queues = queues(&[("critical", 5), ("default", 1)]);
 
-        assert_eq!(queues.claim(&backend).await.unwrap(), None);
+        assert_eq!(queues.claim(&backend, &Stop::new().watch()).await.unwrap(), None);
+      }
+
+      #[tokio::test]
+      async fn it_returns_none_once_stopped() {
+        let backend = backend(&[("default", 1)]).await;
+        let stop = Stop::new();
+        let stopped = stop.watch();
+        stop.stop(std::time::Duration::ZERO).await;
+
+        assert_eq!(queues(&[("default", 1)]).claim(&backend, &stopped).await.unwrap(), None);
+        assert!(backend.claim(&["default"]).await.unwrap().is_some());
       }
     }
   }

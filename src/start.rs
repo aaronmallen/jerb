@@ -21,6 +21,7 @@ use crate::{
   busy::Busy,
   queues::Queues,
   scheduler,
+  stop::Stopped,
 };
 
 /// Checks `router` against `settings`, connects to the store the settings pick and spawns onto the running tokio
@@ -57,10 +58,10 @@ fn spawn<S: Any + Send + Sync>(
   settings: Settings,
   router: Router<S>,
 ) -> Result<Client, Error> {
-  scheduler::start(backend.clone(), &settings)?;
+  let client = Client::new(backend.clone(), settings.clone());
+  scheduler::start(backend.clone(), &settings, client.stopping())?;
   let router = Arc::new(router);
   let shared = Arc::new(settings.clone());
-  let client = Client::new(backend.clone(), settings.clone());
   let spawn = |weights: HashMap<String, u32>, count: usize| {
     if weights.is_empty() {
       return;
@@ -72,6 +73,7 @@ fn spawn<S: Any + Send + Sync>(
         shared.clone(),
         client.busy(),
         weights.clone(),
+        client.stopping().watch(),
       ));
     }
   };
@@ -199,16 +201,19 @@ async fn work<S: Any + Send + Sync>(
   settings: Arc<Settings>,
   busy: Arc<Busy>,
   weights: HashMap<String, u32>,
+  mut stopped: Stopped,
 ) {
   let mut queues = Queues::new(&weights);
-  loop {
+  while !stopped.is_stopped() {
     let _ = backend.reclaim(&|name| settings.job(name).timeout()).await;
-    match queues.claim(&*backend).await {
+    match queues.claim(&*backend, &stopped).await {
       Ok(Some(job)) => {
         let _busy = busy.enter(job.queue());
         run(&*backend, &router, &settings.job(job.name()), job).await;
       }
-      _ => tokio::time::sleep(Duration::from_secs(1)).await,
+      _ => {
+        stopped.sleep(Duration::from_secs(1)).await;
+      }
     }
   }
 }

@@ -39,7 +39,7 @@ toml = "1"
 Define a job, start the workers and enqueue it:
 
 ```rust
-use std::error::Error;
+use std::{error::Error, time::Duration};
 
 use jerb::{Json, Router, Settings};
 
@@ -62,6 +62,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     greet::enqueue(&client, "Ada".to_owned()).await?;
 
     tokio::signal::ctrl_c().await?;
+    client.stop(Duration::from_secs(30)).await;
     Ok(())
 }
 ```
@@ -154,6 +155,17 @@ The returned `Client` supports delayed jobs through `enqueue_in` and `enqueue_at
 It also provides methods to inspect jobs, pause and resume queues, retry a job
 with `run_now`, and trigger a schedule with `fire_now`. Support for these
 operations depends on the backend.
+
+Stop the workers before your process ends, so a restart does not cut a running job:
+
+```rust
+let ended = client.stop(Duration::from_secs(30)).await;
+```
+
+`stop` claims no more jobs, fires no more schedules and waits up to the limit. It returns
+`false` when a job still runs at the limit. That job runs on until the process ends, and
+another worker then runs it again once its timeout has passed. Other processes on the
+store go on as before. To run jobs in this process again, call `jerb::start`.
 
 Enable the `dashboard` Cargo feature to expose `client.dashboard()`, an Axum
 router you can mount in your application. It shows queues, schedules and job

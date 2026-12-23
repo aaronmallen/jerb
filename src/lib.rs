@@ -46,6 +46,8 @@
 //! [`start_on`] starts Jerb on a SeaORM connection the app already holds, in place of the one [`start`] opens from the
 //! settings.
 //!
+//! [`Client::stop`] stops the workers before the process ends and waits for the jobs that run.
+//!
 //! Jerb reports a result it could not save as a `tracing` event.
 //!
 //! # Features
@@ -82,6 +84,7 @@ mod schedule_status;
 mod scheduler;
 mod settings;
 mod start;
+mod stop;
 
 pub use busy::QueueWorkers;
 pub use client::Client;

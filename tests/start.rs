@@ -34,6 +34,106 @@ fn settings(extra: &str) -> Settings {
   toml::from_str(&format!("backend = \"sqlite\"\nurl = \"sqlite::memory:\"\n{extra}")).unwrap()
 }
 
+mod stop {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  const EVERY_SECOND: &str = "[schedules.tick]\ncron = \"* * * * * *\"\njob = \"greet\"\nargs = \"tick\"";
+
+  async fn client(url: &str, extra: &str) -> (jerb::Client, Seen) {
+    let seen = Seen::default();
+    let settings = toml::from_str(&format!("backend = \"sqlite\"\nurl = \"{url}\"\n{extra}")).unwrap();
+    let client = jerb::start(settings, Router::new().with_state(seen.clone()))
+      .await
+      .unwrap();
+    (client, seen)
+  }
+
+  async fn until(done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+      while !done() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .unwrap();
+  }
+
+  #[tokio::test]
+  async fn it_answers_false_at_the_limit_while_a_job_runs() {
+    let (client, seen) = client(&databases::sqlite(), "").await;
+    slow::enqueue(&client, ()).await.unwrap();
+    until(|| !seen.lock().unwrap().is_empty()).await;
+
+    assert!(!client.stop(Duration::from_millis(20)).await);
+
+    assert_eq!(*seen.lock().unwrap(), vec!["start"]);
+    assert!(client.stop(Duration::from_secs(10)).await);
+  }
+
+  #[test]
+  fn it_leaves_no_queue_paused_when_the_process_dies_during_the_wait() {
+    let url = databases::sqlite();
+    let runtime = || {
+      tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+    };
+    let killed = runtime();
+    killed.block_on(async {
+      let (client, seen) = client(&url, "").await;
+      slow::enqueue(&client, ()).await.unwrap();
+      until(|| !seen.lock().unwrap().is_empty()).await;
+      assert!(!client.stop(Duration::from_millis(20)).await);
+      greet::enqueue(&client, "ada".into()).await.unwrap();
+    });
+    killed.shutdown_background();
+
+    runtime().block_on(async {
+      let (client, seen) = client(&url, "").await;
+      until(|| *seen.lock().unwrap() == ["ada"]).await;
+      assert_eq!(client.paused().await.unwrap(), Vec::<String>::new());
+    });
+  }
+
+  #[tokio::test]
+  async fn it_saves_a_running_job_as_finished_before_it_answers() {
+    let (client, seen) = client(&databases::sqlite(), "").await;
+    let id = slow::enqueue(&client, ()).await.unwrap();
+    until(|| !seen.lock().unwrap().is_empty()).await;
+
+    assert!(client.stop(Duration::from_secs(10)).await);
+
+    let finished: Vec<_> = client.completed(10).await.unwrap().iter().map(|job| job.id()).collect();
+    assert_eq!(finished, vec![id]);
+  }
+
+  #[tokio::test]
+  async fn it_stops_the_jobs_and_schedules_of_this_process_only() {
+    let url = databases::sqlite();
+    let (stopped, before) = client(&url, EVERY_SECOND).await;
+    until(|| !before.lock().unwrap().is_empty()).await;
+
+    assert!(stopped.stop(Duration::from_secs(10)).await);
+    let ran = before.lock().unwrap().len();
+    let stored = stopped.completed(100).await.unwrap().len();
+    greet::enqueue(&stopped, "ada".into()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    assert_eq!(before.lock().unwrap().len(), ran);
+    assert_eq!(stopped.completed(100).await.unwrap().len(), stored);
+    assert_eq!(stopped.queued().await.unwrap().len(), 1);
+    let (_other, after) = client(&url, EVERY_SECOND).await;
+    until(|| {
+      let after = after.lock().unwrap();
+      after.iter().any(|name| name == "ada") && after.iter().any(|name| name == "tick")
+    })
+    .await;
+  }
+}
+
 mod start_on {
   use pretty_assertions::assert_eq;
   use sea_orm::Database;

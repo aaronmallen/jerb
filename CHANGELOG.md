@@ -7,6 +7,8 @@ This file records each notable change to Jerb. It follows
 
 ### Added
 
+- `Client::stop` stops the workers and schedules of this process and waits up to a time limit for the jobs that run.
+  It returns whether they all ended in time, and writes nothing about the stop to the store.
 - `jerb::start_on` starts Jerb on a SeaORM connection the app holds, so the app sets the pool size, the waits and the
   SQLite options. `jerb::start` still connects from the URL in the settings.
 

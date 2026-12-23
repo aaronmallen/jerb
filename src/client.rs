@@ -11,6 +11,7 @@ use crate::{
   Enqueue, Error as JerbError, QueueWorkers, ScheduleStatus, Settings,
   backend::{Backend, Job, Stats},
   busy::Busy,
+  stop::Stop,
 };
 
 /// Enqueues jobs onto the store [`start`](crate::start) connected to, on the queue the settings give each job.
@@ -19,6 +20,7 @@ pub struct Client {
   backend: Arc<dyn Backend>,
   busy: Arc<Busy>,
   settings: Settings,
+  stop: Arc<Stop>,
 }
 
 impl Client {
@@ -27,6 +29,7 @@ impl Client {
       backend,
       busy: Arc::new(Busy::new(&settings)),
       settings,
+      stop: Arc::new(Stop::new()),
     }
   }
 
@@ -137,6 +140,18 @@ impl Client {
     Ok(self.backend.pause(queue).await?)
   }
 
+  /// Stops this process claiming jobs and firing schedules, for good, and waits up to `limit` for the jobs it runs.
+  /// Returns whether each of them ended in time, with its result saved or reported.
+  ///
+  /// A job still running at the limit runs on for as long as the process does. If the process ends first, another worker
+  /// runs the job again once its timeout has passed.
+  ///
+  /// The store does not learn of the stop, so other processes go on and the next start needs no cleanup. This client
+  /// still enqueues. To run jobs in this process again, call [`start`](crate::start).
+  pub async fn stop(&self, limit: Duration) -> bool {
+    self.stop.stop(limit).await
+  }
+
   /// Lists the paused queues, sorted by name.
   pub async fn paused(&self) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
     Ok(self.backend.paused().await?)
@@ -149,6 +164,10 @@ impl Client {
 
   pub(crate) fn busy(&self) -> Arc<Busy> {
     self.busy.clone()
+  }
+
+  pub(crate) const fn stopping(&self) -> &Arc<Stop> {
+    &self.stop
   }
 
   /// Lets workers claim jobs on `queue` again.
