@@ -46,6 +46,9 @@
 //! [`start_on`] starts Jerb on a SeaORM connection the app already holds, in place of the one [`start`] opens from the
 //! settings.
 //!
+//! [`Client::in_transaction`] enqueues a job inside a transaction the app holds, so the job and the data it is about are
+//! saved together or not at all. Redis has no such call.
+//!
 //! [`Client::stop`] stops the workers before the process ends and waits for the jobs that run.
 //!
 //! Jerb reports a result it could not save as a `tracing` event.
@@ -85,6 +88,8 @@ mod scheduler;
 mod settings;
 mod start;
 mod stop;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+mod transaction;
 
 pub use busy::QueueWorkers;
 pub use client::Client;
@@ -106,3 +111,5 @@ pub use settings::{BackendType, JobSettings, Schedule, Settings};
 pub use start::start;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 pub use start::start_on;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+pub use transaction::Transaction;

@@ -7,6 +7,8 @@ This file records each notable change to Jerb. It follows
 
 ### Added
 
+- `Client::in_transaction` enqueues a job inside a SeaORM transaction the app holds, now, at a time or after a delay.
+  The job and the app's data are saved together or not at all. Redis has no such call.
 - `Client::stop` stops the workers and schedules of this process and waits up to a time limit for the jobs that run.
   It returns whether they all ended in time, and writes nothing about the stop to the store.
 - `jerb::start_on` starts Jerb on a SeaORM connection the app holds, so the app sets the pool size, the waits and the

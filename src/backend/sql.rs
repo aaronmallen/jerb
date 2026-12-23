@@ -13,9 +13,9 @@ use migration::Migrator;
 use sea_orm::{
   ActiveModelTrait,
   ActiveValue::Set,
-  ColumnTrait, Condition, ConnectionTrait, Database, DatabaseConnection, DbBackend, EntityTrait, ExprTrait,
-  PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait, TryInsertResult,
-  UpdateMany,
+  ColumnTrait, Condition, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
+  ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait,
+  TryInsertResult, UpdateMany,
   sea_query::{Expr, IntoCondition, LockBehavior, LockType, OnConflict},
 };
 use sea_orm_migration::MigratorTrait;
@@ -184,38 +184,24 @@ impl Backend for Sql {
     insert(&self.db, queue, name, args, Some(millis(at))).await
   }
 
-  async fn push_unique(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
-    let key = format!(
-      "{:x}",
-      Sha256::new()
-        .chain_update(name)
-        .chain_update([0])
-        .chain_update(args.to_string())
-        .finalize()
-    );
-    loop {
-      let job = ActiveModel {
-        unique_key: Set(Some(key.clone())),
-        ..pending(queue, name, args.clone())
-      };
-      if let TryInsertResult::Inserted(pushed) = Entity::insert(job)
-        .on_conflict_do_nothing_on([Column::UniqueKey])
-        .exec(&self.db)
-        .await?
-      {
-        return Ok(pushed.last_insert_id);
-      }
-      if let Some(id) = Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .filter(Column::UniqueKey.eq(&key))
-        .into_tuple()
-        .one(&self.db)
-        .await?
-      {
-        return Ok(id);
-      }
+  async fn push_in(
+    &self,
+    txn: &DatabaseTransaction,
+    queue: &str,
+    name: &str,
+    args: Value,
+    at: Option<SystemTime>,
+    unique: bool,
+  ) -> Result<i64, Error> {
+    if unique {
+      insert_unique(txn, queue, name, args).await
+    } else {
+      insert(txn, queue, name, args, at.map(millis)).await
     }
+  }
+
+  async fn push_unique(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
+    insert_unique(&self.db, queue, name, args).await
   }
 
   async fn resume(&self, queue: &str) -> Result<(), Error> {
@@ -456,6 +442,41 @@ async fn insert_for(
   .insert(db)
   .await?;
   Ok(job.id)
+}
+
+async fn insert_unique(db: &impl ConnectionTrait, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
+  let key = format!(
+    "{:x}",
+    Sha256::new()
+      .chain_update(name)
+      .chain_update([0])
+      .chain_update(args.to_string())
+      .finalize()
+  );
+  loop {
+    let job = ActiveModel {
+      unique_key: Set(Some(key.clone())),
+      ..pending(queue, name, args.clone())
+    };
+    if let TryInsertResult::Inserted(pushed) = Entity::insert(job)
+      .on_conflict_do_nothing_on([Column::UniqueKey])
+      .exec(db)
+      .await?
+    {
+      return Ok(pushed.last_insert_id);
+    }
+    if let Some(id) = Entity::find()
+      .select_only()
+      .column(Column::Id)
+      .filter(Column::UniqueKey.eq(&key))
+      .lock_shared()
+      .into_tuple()
+      .one(db)
+      .await?
+    {
+      return Ok(id);
+    }
+  }
 }
 
 fn job(model: entity::Model) -> Job {

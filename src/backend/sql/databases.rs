@@ -9,7 +9,6 @@ static DATABASES: AtomicU64 = AtomicU64::new(0);
 
 /// Runs each named `async fn(url: String)` of the calling module on a new, empty MySQL, Postgres and SQLite database.
 /// Skips a server whose `JERB_TEST_*_URL` is not set. The calling module has to name this one `databases`.
-#[allow(unused_macros)]
 macro_rules! on_each_database {
   ($($test:ident),+ $(,)?) => {
     mod mysql {
@@ -45,7 +44,6 @@ macro_rules! on_each_database {
   };
 }
 
-#[allow(unused_imports)]
 pub(crate) use on_each_database;
 
 pub(crate) async fn mysql() -> Option<String> {

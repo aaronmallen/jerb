@@ -337,6 +337,18 @@ mod tests {
       Ok(0)
     }
 
+    async fn push_in(
+      &self,
+      _txn: &sea_orm::DatabaseTransaction,
+      _queue: &str,
+      _name: &str,
+      _args: Value,
+      _at: Option<SystemTime>,
+      _unique: bool,
+    ) -> Result<i64, backend::Error> {
+      Ok(0)
+    }
+
     async fn push_unique(&self, _queue: &str, _name: &str, _args: Value) -> Result<i64, backend::Error> {
       Ok(0)
     }

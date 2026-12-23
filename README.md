@@ -156,6 +156,19 @@ It also provides methods to inspect jobs, pause and resume queues, retry a job
 with `run_now`, and trigger a schedule with `fire_now`. Support for these
 operations depends on the backend.
 
+Enqueue a job inside your own transaction, so the job and the data it is about are saved
+together or not at all:
+
+```rust
+let txn = db.begin().await?;
+// Save your data on `txn` here.
+greet::enqueue(&client.in_transaction(&txn), "Ada".to_owned()).await?;
+txn.commit().await?;
+```
+
+Workers see the job once the transaction commits. Your data and Jerb's tables must share
+a database, as they do with `jerb::start_on`. Redis has no such call.
+
 Stop the workers before your process ends, so a restart does not cut a running job:
 
 ```rust

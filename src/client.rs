@@ -134,6 +134,19 @@ impl Client {
     self.enqueue_at(SystemTime::now() + delay, name, args).await
   }
 
+  /// Enqueues inside `txn`, a transaction the app holds on the database Jerb keeps its jobs in, and opens no other
+  /// connection. Pass the result to a job's `enqueue`, as in `send_email::enqueue(&client.in_transaction(&txn), args)`.
+  ///
+  /// Workers see the job once `txn` commits. A rollback leaves no job. When `txn` enqueues a unique job that another open
+  /// transaction has enqueued, it waits for that one to end.
+  ///
+  /// On SQLite, begin a transaction that reads before it enqueues with `BEGIN IMMEDIATE`, or the enqueue can fail with
+  /// `database is locked`. Every enqueue fails on Redis, which cannot join a SQL transaction.
+  #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+  pub fn in_transaction<'a>(&'a self, txn: &'a sea_orm::DatabaseTransaction) -> crate::Transaction<'a> {
+    crate::Transaction::new(&*self.backend, &self.settings, txn)
+  }
+
   /// Stops workers claiming jobs on `queue` until [`resume`](Self::resume). The queue keeps its jobs, and the pause
   /// holds across processes and restarts. Errors on a backend that does not support it.
   pub async fn pause(&self, queue: &str) -> Result<(), Box<dyn Error + Send + Sync>> {

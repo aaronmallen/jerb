@@ -73,6 +73,20 @@ pub trait Backend: Send + Sync {
   /// Stores a new job on `queue` that no claim returns before `at`, and returns its id.
   async fn push_at(&self, queue: &str, name: &str, args: Value, at: SystemTime) -> Result<i64, Error>;
 
+  /// Stores a new job on `queue` inside `txn` and returns its id. No claim returns the job before `txn` commits, nor
+  /// before `at` when that is given. With `unique`, a pending job with the same `name` and `args` stands in for the new
+  /// one, as in [`push_unique`](Self::push_unique), and no claim returns it before `txn` ends.
+  #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+  async fn push_in(
+    &self,
+    txn: &sea_orm::DatabaseTransaction,
+    queue: &str,
+    name: &str,
+    args: Value,
+    at: Option<SystemTime>,
+    unique: bool,
+  ) -> Result<i64, Error>;
+
   /// Stores a new pending job on `queue` and returns its id, unless a job with the same `name` and `args` is already
   /// pending. Then it stores nothing and returns the pending job's id.
   async fn push_unique(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error>;

@@ -205,6 +205,19 @@ impl Backend for Redis {
     self.store(queue, name, &args, Some(at), false, None).await
   }
 
+  #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+  async fn push_in(
+    &self,
+    _txn: &sea_orm::DatabaseTransaction,
+    _queue: &str,
+    _name: &str,
+    _args: Value,
+    _at: Option<SystemTime>,
+    _unique: bool,
+  ) -> Result<i64, Error> {
+    Err(Error::Unsupported("enqueuing in a transaction"))
+  }
+
   async fn push_unique(&self, queue: &str, name: &str, args: Value) -> Result<i64, Error> {
     self.store(queue, name, &args, None, true, None).await
   }
