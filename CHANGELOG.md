@@ -18,6 +18,11 @@ This file records each notable change to Jerb. It follows
 - `jerb::start_on` starts Jerb on a SeaORM connection the app holds, so the app sets the pool size, the waits and the
   SQLite options. `jerb::start` still connects from the URL in the settings.
 
+### Changed
+
+- An idle worker waits longer between claims: 1 second at first, then twice as long after each empty round, up to 5
+  seconds. A claimed job sets the wait back to 1 second. A job may now wait up to 5 seconds for an idle worker.
+
 ### Fixed
 
 - A worker that cannot save the result of a job tries again for about 6 seconds, then reports it as a `tracing` event.

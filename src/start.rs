@@ -219,6 +219,8 @@ async fn work<S: Any + Send + Sync>(
   weights: HashMap<String, u32>,
   mut stopped: Stopped,
 ) {
+  let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
+  let mut idle = shortest;
   let mut queues = Queues::new(&weights);
   while !stopped.is_stopped() {
     let _ = backend.reclaim(&|name| settings.job(name).timeout()).await;
@@ -226,9 +228,11 @@ async fn work<S: Any + Send + Sync>(
       Ok(Some(job)) => {
         let _busy = busy.enter(job.queue());
         run(&*backend, &router, &settings.job(job.name()), job).await;
+        idle = shortest;
       }
       _ => {
-        stopped.sleep(Duration::from_secs(1)).await;
+        stopped.sleep(idle).await;
+        idle = longest.min(idle * 2);
       }
     }
   }
@@ -272,19 +276,37 @@ mod tests {
     }
   }
 
+  /// The number of the claim that gets a job, and when each claim came.
   #[derive(Default)]
-  struct Spy(Mutex<Vec<String>>, AtomicU32);
+  struct Claims {
+    at: Vec<tokio::time::Instant>,
+    hit: usize,
+  }
+
+  #[derive(Default)]
+  struct Spy(Mutex<Vec<String>>, AtomicU32, Mutex<Claims>);
 
   impl Spy {
     fn failing(times: u32) -> Self {
-      Self(Mutex::default(), AtomicU32::new(times))
+      Self(Mutex::default(), AtomicU32::new(times), Mutex::default())
     }
   }
 
   #[async_trait]
   impl Backend for Spy {
-    async fn claim(&self, _queues: &[&str]) -> Result<Option<Job>, backend::Error> {
-      Ok(None)
+    async fn claim(&self, queues: &[&str]) -> Result<Option<Job>, backend::Error> {
+      let mut claims = self.2.lock().unwrap();
+      claims.at.push(tokio::time::Instant::now());
+      let job = || {
+        Job::new(
+          7,
+          queues[0].into(),
+          "check_name".into(),
+          json!("ada"),
+          JobState::Running,
+        )
+      };
+      Ok((claims.at.len() == claims.hit).then(job))
     }
 
     async fn completed(&self, _limit: u64) -> Result<Vec<Job>, backend::Error> {
@@ -676,6 +698,35 @@ mod tests {
         ran_with(job, JobSettings::default()).await,
         vec!["retry 7 in 31s: no name"]
       );
+    }
+  }
+
+  mod work {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::stop::Stop;
+
+    #[tokio::test(start_paused = true)]
+    async fn it_doubles_its_sleep_to_the_cap_and_resets_it_after_a_job() {
+      let settings: Settings = toml::from_str("backend = \"sqlite\"\nurl = \"\"").unwrap();
+      let backend = Arc::new(Spy::default());
+      backend.2.lock().unwrap().hit = 6;
+      let stop = Stop::new();
+      let worker = work(
+        backend.clone(),
+        Arc::new(Router::new()),
+        Arc::new(settings.clone()),
+        Arc::new(Busy::new(&settings)),
+        settings.queues().clone(),
+        stop.watch(),
+      );
+
+      let _ = tokio::time::timeout(Duration::from_secs(25), worker).await;
+
+      let at = &backend.2.lock().unwrap().at;
+      let sleeps: Vec<_> = at.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+      assert_eq!(sleeps, vec![1, 2, 4, 5, 5, 0, 1, 2, 4]);
     }
   }
 
