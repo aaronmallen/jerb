@@ -5,6 +5,8 @@ This file records each notable change to Jerb. It follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Added
 
 - `Client::set_schedule_cron` changes the cron a schedule fires on while the app runs, for every process on the store.
@@ -54,5 +56,6 @@ The first release, of `jerb` and `jerb-macros`.
 - The `dashboard` feature adds `Client::dashboard`, an axum router that serves a page of the queues, schedules and
   jobs.
 
-[0.1.0]: https://aaronmallen.dev/aaron/jerb/releases/tag/v0.1.0
-[Unreleased]: https://aaronmallen.dev/aaron/jerb/compare/v0.1.0...main
+[0.1.0]: https://aaronmallen.dev/aaron/jerb/releases/tag/0.1.0
+[0.2.0]: https://aaronmallen.dev/aaron/jerb/releases/tag/0.2.0
+[Unreleased]: https://aaronmallen.dev/aaron/jerb/compare/0.2.0...main

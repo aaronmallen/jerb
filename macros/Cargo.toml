@@ -9,7 +9,7 @@ name = "jerb-macros"
 readme = "../README.md"
 repository = "https://aaronmallen.dev/aaron/jerb"
 rust-version = "1.85"
-version = "0.1.0"
+version = "0.2.0"
 
 [lib]
 proc-macro = true

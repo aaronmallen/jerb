@@ -9,7 +9,7 @@ name = "jerb"
 readme = "README.md"
 repository = "https://aaronmallen.dev/aaron/jerb"
 rust-version = "1.94"
-version = "0.1.0"
+version = "0.2.0"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -51,7 +51,7 @@ chrono = { default-features = false, features = ["clock"], version = "0.4" }
 croner = "4"
 getset = "0.1"
 inventory = "0.3"
-jerb-macros = { path = "macros", version = "0.1" }
+jerb-macros = { path = "macros", version = "0.2" }
 redis = { default-features = false, features = [
   "script",
 ], optional = true, version = "1" }

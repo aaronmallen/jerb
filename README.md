@@ -31,7 +31,7 @@ Add these dependencies to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-jerb = "0.1"
+jerb = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 toml = "1"
 ```
@@ -127,7 +127,7 @@ SQLite is enabled by default. To use another backend, select its Cargo feature
 and set `backend` and `url` in your settings:
 
 ```toml
-jerb = { version = "0.1", default-features = false, features = ["postgres"] }
+jerb = { version = "0.2", default-features = false, features = ["postgres"] }
 ```
 
 | Feature    | `backend`  | Example URL                     |
