@@ -1,3 +1,5 @@
+#[cfg(test)]
+pub(crate) mod databases;
 mod entity;
 mod migration;
 mod paused;
@@ -30,7 +32,10 @@ pub struct Sql {
 impl Sql {
   /// Connects to the database at `url` and creates or updates jerb's tables.
   pub async fn connect(url: &str) -> Result<Self, Error> {
-    let db = Database::connect(url).await?;
+    Self::on(Database::connect(url).await?).await
+  }
+
+  pub(crate) async fn on(db: DatabaseConnection) -> Result<Self, Error> {
     Migrator::up(&db, None).await?;
     Ok(Self {
       db,
@@ -551,19 +556,7 @@ mod tests {
       use super::*;
 
       async fn backend() -> Option<Sql> {
-        let url = std::env::var("JERB_TEST_MYSQL_URL").ok()?;
-        let name = format!(
-          "jerb_test_{}_{}",
-          std::process::id(),
-          SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        );
-        Database::connect(&url)
-          .await
-          .unwrap()
-          .execute_unprepared(&format!("CREATE DATABASE {name}"))
-          .await
-          .unwrap();
-        Some(Sql::connect(&format!("{url}/{name}")).await.unwrap())
+        Some(Sql::connect(&databases::mysql().await?).await.unwrap())
       }
 
       crate::backend::conformance::conformance!(match backend().await {
@@ -577,20 +570,7 @@ mod tests {
       use super::*;
 
       async fn backend() -> Option<Sql> {
-        let url = std::env::var("JERB_TEST_POSTGRES_URL").ok()?;
-        let name = format!(
-          "jerb_test_{}_{}",
-          std::process::id(),
-          SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        );
-        Database::connect(&url)
-          .await
-          .unwrap()
-          .execute_unprepared(&format!("CREATE DATABASE {name}"))
-          .await
-          .unwrap();
-        let (server, _) = url.rsplit_once('/').unwrap();
-        Some(Sql::connect(&format!("{server}/{name}")).await.unwrap())
+        Some(Sql::connect(&databases::postgres().await?).await.unwrap())
       }
 
       crate::backend::conformance::conformance!(match backend().await {

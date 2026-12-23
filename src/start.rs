@@ -34,6 +34,29 @@ use crate::{
 pub async fn start<S: Any + Send + Sync>(settings: Settings, router: Router<S>) -> Result<Client, Error> {
   check(&settings, &router)?;
   let backend = connect(&settings).await?;
+  spawn(backend, settings, router)
+}
+
+/// Does what [`start`] does on `db`, a SeaORM connection the app holds, and opens no other. The app sets the size of
+/// the pool, its waits and, on SQLite, its options, such as the busy timeout. Jerb ignores the `backend` and `url` in
+/// the settings, and creates or updates its tables in the database `db` points at.
+///
+/// Fails when [`start`] would.
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+pub async fn start_on<S: Any + Send + Sync>(
+  db: sea_orm::DatabaseConnection,
+  settings: Settings,
+  router: Router<S>,
+) -> Result<Client, Error> {
+  check(&settings, &router)?;
+  spawn(Arc::new(Sql::on(db).await?), settings, router)
+}
+
+fn spawn<S: Any + Send + Sync>(
+  backend: Arc<dyn Backend>,
+  settings: Settings,
+  router: Router<S>,
+) -> Result<Client, Error> {
   scheduler::start(backend.clone(), &settings)?;
   let router = Arc::new(router);
   let shared = Arc::new(settings.clone());
@@ -573,6 +596,40 @@ mod tests {
       assert_eq!(
         ran_with(job, JobSettings::default()).await,
         vec!["retry 7 in 31s: no name"]
+      );
+    }
+  }
+
+  mod start_on {
+    use sea_orm::{ConnectOptions, ConnectionTrait, Database};
+
+    use super::*;
+    use crate::{Enqueue, backend::databases};
+
+    fn settings() -> Settings {
+      toml::from_str("backend = \"sqlite\"\nurl = \"sqlite:///no/such/dir/jerb.db\"").unwrap()
+    }
+
+    #[tokio::test]
+    async fn it_waits_for_the_sqlite_lock_as_long_as_the_connection_says() {
+      let url = databases::sqlite();
+      let mut options = ConnectOptions::new(&url);
+      options.map_sqlx_sqlite_opts(|options| options.busy_timeout(Duration::from_millis(300)));
+      let db = Database::connect(options).await.unwrap();
+      let client = Client::new(Arc::new(Sql::on(db).await.unwrap()), settings());
+      let mut single = ConnectOptions::new(&url);
+      single.max_connections(1);
+      let other = Database::connect(single).await.unwrap();
+      other.execute_unprepared("BEGIN IMMEDIATE").await.unwrap();
+      let before = std::time::Instant::now();
+
+      let error = client.enqueue("check_name", json!("ada")).await.unwrap_err();
+
+      let waited = before.elapsed();
+      assert!(error.to_string().contains("database is locked"), "{error}");
+      assert!(
+        (Duration::from_millis(300)..Duration::from_secs(3)).contains(&waited),
+        "{waited:?}"
       );
     }
   }

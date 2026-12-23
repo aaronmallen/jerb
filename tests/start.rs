@@ -6,6 +6,9 @@ use std::{
 
 use jerb::{Json, Router, Settings, State};
 
+#[path = "../src/backend/sql/databases.rs"]
+mod databases;
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 #[jerb::job]
@@ -29,6 +32,38 @@ async fn slow(State(seen): State<Seen>) -> Result<(), Box<dyn Error + Send + Syn
 
 fn settings(extra: &str) -> Settings {
   toml::from_str(&format!("backend = \"sqlite\"\nurl = \"sqlite::memory:\"\n{extra}")).unwrap()
+}
+
+mod start_on {
+  use pretty_assertions::assert_eq;
+  use sea_orm::Database;
+
+  use super::*;
+
+  databases::on_each_database!(it_runs_jobs_on_the_connection_alone);
+
+  async fn it_runs_jobs_on_the_connection_alone(url: String) {
+    let seen = Seen::default();
+    let db = Database::connect(&url).await.unwrap();
+    let settings = toml::from_str("backend = \"sqlite\"\nurl = \"sqlite:///no/such/dir/jerb.db\"").unwrap();
+    let client = jerb::start_on(db.clone(), settings, Router::new().with_state(seen.clone()))
+      .await
+      .unwrap();
+
+    let id = greet::enqueue(&client, "ada".into()).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+      while client.completed(1).await.unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.completed(1).await.unwrap()[0].id(), id);
+    assert_eq!(*seen.lock().unwrap(), vec!["ada".to_string()]);
+    db.close().await.unwrap();
+    assert!(client.completed(1).await.is_err());
+  }
 }
 
 mod start {

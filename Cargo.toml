@@ -73,6 +73,7 @@ tracing = { default-features = false, features = ["std"], version = "0.1" }
 
 [dev-dependencies]
 pretty_assertions = "1"
+sea-orm = { default-features = false, version = "2" }
 tokio = { features = [
   "macros",
   "rt",

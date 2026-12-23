@@ -5,6 +5,11 @@ This file records each notable change to Jerb. It follows
 
 ## [Unreleased]
 
+### Added
+
+- `jerb::start_on` starts Jerb on a SeaORM connection the app holds, so the app sets the pool size, the waits and the
+  SQLite options. `jerb::start` still connects from the URL in the settings.
+
 ### Fixed
 
 - A worker that cannot save the result of a job tries again for about 6 seconds, then reports it as a `tracing` event.

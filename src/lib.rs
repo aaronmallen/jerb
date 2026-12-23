@@ -43,6 +43,9 @@
 //! state to the router with [`Router::with_state`] and wrap every run in a [`Middleware`] with
 //! [`Router::with_middleware`].
 //!
+//! [`start_on`] starts Jerb on a SeaORM connection the app already holds, in place of the one [`start`] opens from the
+//! settings.
+//!
 //! Jerb reports a result it could not save as a `tracing` event.
 //!
 //! # Features
@@ -98,3 +101,5 @@ pub use schedule_status::ScheduleStatus;
 pub use serde_json as __serde_json;
 pub use settings::{BackendType, JobSettings, Schedule, Settings};
 pub use start::start;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+pub use start::start_on;

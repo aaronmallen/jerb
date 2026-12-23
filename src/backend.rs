@@ -20,6 +20,8 @@ pub use redis::Redis;
 use serde_json::Value;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 pub use sql::Sql;
+#[cfg(all(test, any(feature = "mysql", feature = "postgres", feature = "sqlite")))]
+pub(crate) use sql::databases;
 pub use stats::{HourStats, Stats};
 
 /// A store that holds jobs until a worker claims and runs them.

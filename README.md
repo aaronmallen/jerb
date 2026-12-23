@@ -130,6 +130,16 @@ jerb = { version = "0.1", default-features = false, features = ["postgres"] }
 
 The MySQL backend requires MySQL 8.0 or later.
 
+To share a SQL connection pool with your application, pass it to `jerb::start_on`:
+
+```rust
+let client = jerb::start_on(db.clone(), settings, router).await?;
+```
+
+`db` is a `DatabaseConnection` from SeaORM 2. Jerb opens no other connection and ignores
+`backend` and `url` in the settings. Set the pool size, the waits and SQLite options such
+as WAL mode when you connect.
+
 Redis supports job execution, delayed jobs, retries, unique jobs and cron
 schedules. Some management features, including queue pausing, job deletion,
 statistics and schedule switches, require a SQL backend.
