@@ -14,6 +14,7 @@ one.
 | [0007] | Register jobs at link time with inventory | ![Active][active] | 2026-10-23 |
 | [0008] | Parse cron schedules with croner | ![Active][active] | 2026-10-23 |
 | [0009] | Build the dashboard on axum | ![Active][active] | 2026-10-23 |
+| [0010] | Report worker failures through tracing | ![Active][active] | 2026-12-22 |
 
 [0001]: 0001-split-jerb-into-a-cargo-workspace-with-jerb-macros.md
 [0002]: 0002-put-every-store-behind-one-backend-trait.md
@@ -24,5 +25,6 @@ one.
 [0007]: 0007-register-jobs-at-link-time-with-inventory.md
 [0008]: 0008-parse-cron-schedules-with-croner.md
 [0009]: 0009-build-the-dashboard-on-axum.md
+[0010]: 0010-report-worker-failures-through-tracing.md
 [active]: https://img.shields.io/badge/Active-green?style=for-the-badge
 [writing ADRs]: ../writing-adrs.md
